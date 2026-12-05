@@ -1,60 +1,122 @@
+--[=[
+    UiLib  v1.0.0   (based on the ReaperX UI)
+    ------------------------------------------------------------------
+    Reusable Roblox UI library. Load it, build a window, add elements.
+
+        local UiLib = loadstring(game:HttpGet("YOUR_RAW_URL"))()
+        -- or: local UiLib = loadstring(readfile("UiLib.lua"))()
+
+        local Window = UiLib:Window({
+            Name = "My Script", SubName = "v1.0", Logo = "0",   -- Logo = rbxassetid number (string)
+            Folder = "MyScript",        -- config folder  (workspace/MyScript/Configs)
+            MenuKeybind = Enum.KeyCode.RightControl,
+            FloatingButton = true,      -- round open/close button (good for mobile)
+            Blur = true,                -- glass blur behind the window
+        })
+        Window:Category("Main")
+        local Page    = Window:Page({ Name = "Main", Icon = "10734975692", Columns = 2 })
+        local Section = Page:Section({ Name = "Player", Description = "...", Icon = "109841253338329", Side = 1 })
+
+    ELEMENTS (all return an object with :Set / :Get where it makes sense)
+        Section:Toggle   { Name, Flag, Default, Callback(bool) }
+            toggle:Colorpicker { Flag, Default, Alpha, Callback(color, alpha) }
+            toggle:Keybind     { Flag, Default = Enum.KeyCode.X, Mode = "Toggle"|"Hold"|"Always",
+                                 BindToggle = true, Callback(state) }   -- right click key = change mode
+            toggle:Settings(height)  -> small popup, then popup:Slider / :Toggle / :Dropdown ...
+        Section:Button   { Name, Icon, Callback }                   :SetText(t) :SetCallback(fn) :Press()
+        Section:Slider   { Name, Flag, Min, Max, Default, Decimals(step), Suffix, Callback(n) }
+        Section:Dropdown { Name, Flag, Items, Default, Multi, Searchable, Callback }   :Add :Remove :Refresh(list)
+        Section:DropdownEx { same + items can be { Name=, Description=, Icon= } }
+        Section:Listbox  { Flag, Items, Default, Multi, Size, Callback }
+        Section:Textbox  { Flag, Default, Placeholder, Numeric, Finished, Callback(text) }
+        Section:Keybind  { Name, Flag, Default, Mode, Method, Callback(state) }
+        Section:Label("text")  -> :SetText(t)  :Colorpicker{...}
+        Section:Priority { Name, Flag, Items, Searchable, Callback(orderedList) }   -- drag to reorder
+        Section:MapPicker{ ... }          -- game-specific (tower placement) - optional
+        Page:GlobalChat(columnIndex)      -- optional chat box
+        Section:Collapse() / :Expand()
+
+    LIBRARY
+        UiLib:Notify{ Title, Description, Duration, Icon }   (or UiLib:Notify("title","desc",3))
+        UiLib:KeybindList("Keybinds")        -- floating list, call BEFORE creating keybinds
+        UiLib:CreateSettingsPage(Window)     -- theme + config save/load page
+        UiLib:GetFlag("Flag")   UiLib:SetFlag("Flag", value)   UiLib.Flags
+        UiLib:SaveConfig("name")  UiLib:LoadConfigFile("name")
+        UiLib:SetTheme{ Accent = Color3, AccentGradient = Color3, ... }
+        Window:SetOpen(bool)  Window:Toggle()  Window:SetSubName(text)
+        UiLib:Unload()   (alias UiLib:Destroy())
+]=]
+
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local HttpService = game:GetService("HttpService")
 local Lighting = game:GetService("Lighting")
+local Players = game:GetService("Players")
 
-local localPlayer = game:GetService("Players").LocalPlayer
-local configFileName = (localPlayer and localPlayer.Name or "Player") .. ".json"
-
-local CoreGui = cloneref and cloneref(game:GetService("CoreGui")) or game:GetService("CoreGui")
-gethui = gethui or function()
-	return CoreGui
+local env = (getgenv and getgenv()) or _G
+if env.UiLib and type(env.UiLib.Unload) == "function" then
+	pcall(function()
+		env.UiLib:Unload()
+	end)
 end
 
+local localPlayer = Players.LocalPlayer
+local configFileName = localPlayer.Name .. ".json"
+
+-- executor function shims (so the lib does not crash on executors without file api)
+local isfolder = isfolder or function() return false end
+local makefolder = makefolder or function() end
+local isfile = isfile or function() return false end
+local readfile = readfile or function() return "{}" end
+local writefile = writefile or function() end
+local listfiles = listfiles or function() return {} end
+local delfile = delfile or function() end
+local getcustomasset = getcustomasset or getsynasset or function() return "" end
+
+local CoreGui = cloneref and cloneref(game:GetService("CoreGui")) or game:GetService("CoreGui")
+
+local function resolveUiParent()
+	local candidates = {}
+	if type(gethui) == "function" then
+		pcall(function()
+			table.insert(candidates, gethui())
+		end)
+	end
+	table.insert(candidates, CoreGui)
+	table.insert(candidates, localPlayer:FindFirstChildOfClass("PlayerGui") or localPlayer:WaitForChild("PlayerGui"))
+	for _, parent in candidates do
+		local ok = pcall(function()
+			local probe = Instance.new("Folder")
+			probe.Parent = parent
+			probe:Destroy()
+		end)
+		if ok then
+			return parent
+		end
+	end
+	return localPlayer:WaitForChild("PlayerGui")
+end
+
+local uiParent = resolveUiParent()
+
 local currentCamera = workspace.CurrentCamera
-local mouse = localPlayer and localPlayer:GetMouse() or nil
+local mouse = localPlayer:GetMouse()
 local touchEnabled = UserInputService.TouchEnabled or false
 
-local hasFS = (
-	typeof(isfolder) == "function"
-	and typeof(makefolder) == "function"
-	and typeof(isfile) == "function"
-	and typeof(writefile) == "function"
-	and typeof(readfile) == "function"
-	and typeof(listfiles) == "function"
-	and typeof(delfile) == "function"
-)
-
 local index3 = {
-	Theme = {},
-	MenuKeybind = tostring(Enum.KeyCode.RightControl),
-	Flags = {},
+	Version = "1.0.0",
+	Theme = {}, MenuKeybind = tostring(Enum.KeyCode.RightControl), Flags = {},
 	Tween = {
-		Time = 0.3,
-		Style = Enum.EasingStyle.Quad,
-		Direction = Enum.EasingDirection.Out,
+		Time = 0.3, Style = Enum.EasingStyle.Quad, Direction = Enum.EasingDirection.Out,
 	},
 	FadeSpeed = 0.2,
 	Folders = {
-		Directory = "UILibrary",
-		Configs = "UILibrary/Configs",
+		Directory = "UiLib", Configs = "UiLib/Configs",
 	},
-	Pages = {},
-	Sections = {},
-	Connections = {},
-	Threads = {},
-	BlurObjects = {},
-	ThemeMap = {},
-	ThemeItems = {},
-	OpenFrames = {},
-	SetFlags = {},
-	UnnamedConnections = 0,
-	UnnamedFlags = 0,
-	Holder = nil,
-	NotifHolder = nil,
-	UnusedHolder = nil,
-	Font = nil,
+	Pages = {}, Sections = {}, Connections = {}, Threads = {}, Extra = {}, ThemeMap = {}, ThemeItems = {}, OpenFrames = {}, SetFlags = {},
+	UnnamedConnections = 0, UnnamedFlags = 0, Holder = nil, NotifHolder = nil, UnusedHolder = nil, Font = nil,
+	Blur = true, Unloaded = false,
 }
 
 index3.__index = index3
@@ -66,7 +128,7 @@ local keyNames = {
 	Space = "Space", QuotedDouble = "\"", Hash = "#", Dollar = "$", Percent = "%", Ampersand = "&", Quote = "'", LeftParenthesis = "(",
 	RightParenthesis = " )", Asterisk = "*", Plus = "+", Comma = ",", Minus = "-", Period = ".", Slash = "`", Three = "3", Seven = "7",
 	Eight = "8", Colon = ":", Semicolon = ";", LessThan = "<", GreaterThan = ">", Question = "?", Equals = "=", At = "@",
-	LeftBracket = "LeftBracket", RightBracket = "RightBracket", BackSlash = "BackSlash", Caret = "^", Underscore = "_", Backquote = "`",
+	LeftBracket = "LeftBracket", RightBracket = "RightBracked", BackSlash = "BackSlash", Caret = "^", Underscore = "_", Backquote = "`",
 	LeftCurly = "{", Pipe = "|", RightCurly = "}", Tilde = "~", Delete = "Delete", End = "End", KeypadZero = "Keypad0",
 	KeypadOne = "Keypad1", KeypadTwo = "Keypad2", KeypadThree = "Keypad3", KeypadFour = "Keypad4", KeypadFive = "Keypad5",
 	KeypadSix = "Keypad6", KeypadSeven = "Keypad7", KeypadEight = "Keypad8", KeypadNine = "Keypad9", KeypadPeriod = "Keypad.",
@@ -75,42 +137,29 @@ local keyNames = {
 	LeftShift = "LeftShift", RightControl = "RightControl", LeftControl = "LeftControl", LeftAlt = "LeftAlt", RightAlt = "RightAlt",
 }
 
-index3.Theme = table.clone({
-	AccentGradient = Color3.fromRGB(183, 115, 115),
-	["Background 2"] = Color3.fromRGB(10, 10, 12),
-	Background = Color3.fromRGB(12, 12, 14),
-	Text = Color3.fromRGB(235, 235, 235),
-	Outline = Color3.fromRGB(25, 25, 28),
-	["Section Top"] = Color3.fromRGB(28, 26, 32),
-	["Section Background"] = Color3.fromRGB(10, 10, 12),
-	["Section Background 2"] = Color3.fromRGB(14, 14, 16),
-	Accent = Color3.fromRGB(255, 0, 0),
-	Element = Color3.fromRGB(16, 16, 18),
-})
-
-local function ensureFolders()
-	if not hasFS then
-		return
-	end
-	pcall(function()
-		for _, folder in index3.Folders do
-			if not isfolder(folder) then
-				makefolder(folder)
+index3.Theme = table.clone(({
+	Preset = {
+		AccentGradient = Color3.fromRGB(183, 115, 115), ["Background 2"] = Color3.fromRGB(10, 10, 12),
+		Background = Color3.fromRGB(12, 12, 14), Text = Color3.fromRGB(235, 235, 235), Outline = Color3.fromRGB(25, 25, 28),
+		["Section Top"] = Color3.fromRGB(28, 26, 32), ["Section Background"] = Color3.fromRGB(10, 10, 12),
+		["Section Background 2"] = Color3.fromRGB(14, 14, 16), Accent = Color3.fromRGB(255, 0, 0), Element = Color3.fromRGB(16, 16, 18),
+	},
+	}).Preset)
+index3.EnsureFolders = function(arg)
+	for _, path in { arg.Folders.Directory, arg.Folders.Configs } do
+		pcall(function()
+			if not isfolder(path) then
+				makefolder(path)
 			end
-		end
-	end)
-end
-
-index3.SetFolder = function(arg, directory)
-	if type(directory) ~= "string" or directory == "" then
-		return
+		end)
 	end
-	index3.Folders.Directory = directory
-	index3.Folders.Configs = directory .. "/Configs"
-	ensureFolders()
 end
 
-ensureFolders()
+index3.SetFolder = function(arg, name)
+	local clean = tostring(name or "UiLib"):gsub("[^%w_%- ]", "_")
+	arg.Folders.Directory = clean
+	arg.Folders.Configs = clean .. "/Configs"
+end
 
 local index4 = {}
 index4.__index = index4
@@ -156,7 +205,7 @@ index4.FadeItem = function(arg, arg2, arg3, arg4, arg5)
 	local t18 = {}
 	t18[arg3] = arg4 and v78 or 1
 	local v80 = create(v79, item, tweenInfo, t18, true)
-	index3:Connect(v80.Tween.Completed, function()
+	v80.Tween.Completed:Once(function()
 		if not arg4 then
 			task.wait()
 			item[arg3] = v78
@@ -190,7 +239,7 @@ index4.Clean = function(arg)
 	if not arg.Tween then
 		return
 	end
-	arg:Pause()
+	index4:Pause()
 end
 
 local index5 = {}
@@ -259,7 +308,7 @@ index5.Connect = function(arg, arg2, arg3, arg4)
 				if arg5.UserInputType == Enum.UserInputType.MouseButton1 or arg5.UserInputType == Enum.UserInputType.Touch then
 					arg3(arg5)
 				end
-			end, arg4)
+				end, arg4)
 		end
 	elseif arg2 == "MouseButton1Click" or arg2 == "MouseButton2Click" then
 		if touchEnabled then
@@ -307,8 +356,8 @@ index5.MakeDraggable = function(arg)
 		local n33 = position2.Y.Offset + n.Y
 		local absoluteSize = instance.Parent.AbsoluteSize
 		local absoluteSize2 = instance.AbsoluteSize
-		local v78 = math.clamp(n32, 0, math.max(0, absoluteSize.X - absoluteSize2.X))
-		local v79 = math.clamp(n33, 0, math.max(0, absoluteSize.Y - absoluteSize2.Y))
+		local v78 = math.clamp(n32, 0, absoluteSize.X - absoluteSize2.X)
+		local v79 = math.clamp(n33, 0, absoluteSize.Y - absoluteSize2.Y)
 		arg:Tween(TweenInfo.new(0.35, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { Position = UDim2.new(0, v78, 0, v79) })
 	end
 	local connection = nil
@@ -357,12 +406,19 @@ index5.MakeResizeable = function(arg, arg2, arg3, arg4)
 		tween:AddToTheme({ BackgroundColor3 = "Accent" })
 		return tween
 	end
-	local t18 = {
-		{ Button = f27("Left", UDim2.new(0, 0, 0, 0), UDim2.new(0, 2, 1, 0)), Side = "L" },
-		{ Button = f27("Right", UDim2.new(1, -2, 0, 0), UDim2.new(0, 2, 1, 0)), Side = "R" },
-		{ Button = f27("Top", UDim2.new(0, 0, 0, 0), UDim2.new(1, 0, 0, 2)), Side = "T" },
-		{ Button = f27("Bottom", UDim2.new(0, 0, 1, -2), UDim2.new(1, 0, 0, 2)), Side = "B" },
-	}
+	local t18 = {}
+	local t19 = { Button = f27("Left", UDim2.new(0, 0, 0, 0), UDim2.new(0, 2, 1, 0)), Side = "L" }
+	local v81 = 2
+	local v82 = 1
+	local t20 = { Button = f27("Right", UDim2.new(1, -2, 0, 0), UDim2.new(0, v81, v82, 0)), Side = "R" }
+	local v83 = 0
+	local v84 = 2
+	local t21 = { Button = f27("Top", UDim2.new(0, 0, 0, 0), UDim2.new(1, 0, v83, v84)), Side = "T" }
+	local t22 = { Button = f27("Bottom", UDim2.new(0, 0, 1, -2), UDim2.new(1, 0, 0, 2)), Side = "B" }
+	t18[1] = t19
+	t18[2] = t20
+	t18[3] = t21
+	t18[4] = t22
 	local function f28(arg5)
 		b15 = true
 		v78 = arg5
@@ -405,19 +461,21 @@ index5.MakeResizeable = function(arg, arg2, arg3, arg4)
 		local y = v79.Y
 		local x2 = v80.X
 		local y2 = v80.Y
-		if v78 == "L" then
+		if v78 == "Left" then
 			x = v79.X + n
 			x2 = v80.X - n
 			if arg4 then
 				arg4.Left.Y = y2
 			end
-		elseif v78 == "R" then
+		elseif v78 == "Right" then
 			local n33 = v80.X + n
 			if arg4 then
 				arg4.Right.Y = y2
+				x2 = n33
+			else
+				x2 = n33
 			end
-			x2 = n33
-		elseif v78 == "T" then
+		elseif v78 == "Top" then
 			y = v79.Y + n32
 			y2 = v80.Y - n32
 			if arg4 then
@@ -460,82 +518,91 @@ index5.OnHoverLeave = function(arg, arg2)
 	return index3:Connect(arg.Instance.MouseLeave, arg2)
 end
 
+local t18 = { New = function(arg, arg2, arg3, arg4, arg5)
+	if not isfile(arg5.Id) then
+		writefile(arg5.Id, game:HttpGet(arg5.Url))
+	end
+	local t19 = {
+		name = arg2, faces = { { name = arg2, weight = arg3, style = arg4, assetId = getcustomasset(arg5.Id) } },
+	}
+	local jsonEncode = HttpService.JSONEncode
+	writefile(("%*/%*.font"):format(index3.Folders.Assets, arg2), jsonEncode(HttpService, t19))
+	local v78 = getcustomasset
+	local str8 = ("%*/%*.font"):format(index3.Folders.Assets, arg2)
+	return v78(str8)
+end }
+
 local font = Font.new("rbxassetid://12187365364", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 
 index3.Fonts = {
-	SemiBold = font,
-	Regular = Font.new("rbxassetid://12187365364", Enum.FontWeight.Regular, Enum.FontStyle.Normal),
+	SemiBold = font, Regular = Font.new("rbxassetid://12187365364", Enum.FontWeight.Regular, Enum.FontStyle.Normal),
 	Light = Font.new("rbxassetid://12187365364", Enum.FontWeight.Light, Enum.FontStyle.Normal),
 }
 
 index3.Font = font
 
 index3.Holder = index5:Create("ScreenGui", {
-	Parent = gethui(),
-	Name = "ReaperX_Lib",
-	ZIndexBehavior = Enum.ZIndexBehavior.Global,
-	DisplayOrder = 2,
-	ResetOnSpawn = false,
+	Parent = uiParent, Name = "UiLib", ZIndexBehavior = Enum.ZIndexBehavior.Global, DisplayOrder = 2, ResetOnSpawn = false,
 })
 
 index3.UnusedHolder = index5:Create("ScreenGui", {
-	Parent = gethui(),
-	ZIndexBehavior = Enum.ZIndexBehavior.Global,
-	Enabled = false,
-	ResetOnSpawn = false,
+	Parent = uiParent, ZIndexBehavior = Enum.ZIndexBehavior.Global, Enabled = false, ResetOnSpawn = false,
 })
 
 index3.NotifHolder = index5:Create("Frame", {
-	Parent = index3.Holder.Instance,
-	BackgroundTransparency = 1,
-	Size = UDim2.new(0, 0, 1, 0),
-	AutomaticSize = Enum.AutomaticSize.X,
+	Parent = index3.Holder.Instance, BackgroundTransparency = 1, Size = UDim2.new(0, 0, 1, 0), AutomaticSize = Enum.AutomaticSize.X,
 })
 
 index5:Create("UIListLayout", {
-	Parent = index3.NotifHolder.Instance,
-	Padding = UDim.new(0, 12),
-	SortOrder = Enum.SortOrder.LayoutOrder,
+	Parent = index3.NotifHolder.Instance, Padding = UDim.new(0, 12), SortOrder = Enum.SortOrder.LayoutOrder,
 })
 
 index5:Create("UIPadding", {
-	Parent = index3.NotifHolder.Instance,
-	PaddingTop = UDim.new(0, 12),
-	PaddingBottom = UDim.new(0, 12),
-	PaddingRight = UDim.new(0, 12),
+	Parent = index3.NotifHolder.Instance, PaddingTop = UDim.new(0, 12), PaddingBottom = UDim.new(0, 12), PaddingRight = UDim.new(0, 12),
 	PaddingLeft = UDim.new(0, 12),
 })
 
 index3.Unload = function(arg)
+	if arg.Unloaded then
+		return
+	end
+	arg.Unloaded = true
 	for _, v78 in arg.Connections do
-		if v78.Connection then
-			pcall(function()
+		pcall(function()
+			if v78.Connection then
 				v78.Connection:Disconnect()
-			end)
-		end
+			end
+		end)
 	end
 	for _, v78 in arg.Threads do
 		pcall(coroutine.close, v78)
 	end
-	for _, obj in arg.BlurObjects do
+	for _, v78 in arg.Extra do
 		pcall(function()
-			obj:Destroy()
+			(v78.Instance or v78):Destroy()
 		end)
 	end
+	table.clear(arg.Connections)
+	table.clear(arg.Threads)
+	table.clear(arg.Extra)
 	if arg.Holder then
-		arg.Holder:Clean()
+		pcall(function()
+			arg.Holder:Clean()
+		end)
 	end
 	if arg.UnusedHolder then
-		arg.UnusedHolder:Clean()
+		pcall(function()
+			arg.UnusedHolder:Clean()
+		end)
 	end
-	if typeof(getgenv) == "function" and getgenv().Library == arg then
-		getgenv().Library = nil
+	if env.UiLib == arg then
+		env.UiLib = nil
 	end
 end
 
 index3.GetImage = function(arg, arg2)
-	local v78 = arg.Images and arg.Images[arg2]
-	if not v78 or typeof(getcustomasset) ~= "function" then
+	local v78 = arg.Images[arg2]
+	if not v78 then
 		return
 	end
 	return getcustomasset(arg.Folders.Assets .. "/" .. v78[1])
@@ -547,10 +614,14 @@ index3.Round = function(arg, arg2, arg3)
 end
 
 index3.Thread = function(arg, arg2)
-	local thread = coroutine.create(arg2)
-	coroutine.wrap(function()
-		coroutine.resume(thread)
-	end)()
+	local thread = task.spawn(arg2)
+	if #arg.Threads > 64 then
+		for i = #arg.Threads, 1, -1 do
+			if coroutine.status(arg.Threads[i]) == "dead" then
+				table.remove(arg.Threads, i)
+			end
+		end
+	end
 	table.insert(arg.Threads, thread)
 	return thread
 end
@@ -564,16 +635,12 @@ index3.SafeCall = function(arg, arg2, ...)
 end
 
 index3.Connect = function(arg, arg2, arg3, arg4)
-	arg.UnnamedConnections += 1
 	local t18 = {
-		Event = arg2,
-		Callback = arg3,
-		Name = arg4 or string.format("connection_number_%s_%s", arg.UnnamedConnections, HttpService:GenerateGUID(false)),
+		Event = arg2, Callback = arg3,
+		Name = arg4 or string.format("connection_number_%s_%s", arg.UnnamedConnections + 1, HttpService:GenerateGUID(false)),
 		Connection = nil,
 	}
-	index3:Thread(function()
-		t18.Connection = arg2:Connect(arg3)
-	end)
+	t18.Connection = arg2:Connect(arg3)
 	table.insert(arg.Connections, t18)
 	return t18
 end
@@ -581,17 +648,14 @@ end
 index3.Disconnect = function(arg, arg2)
 	for _, v78 in arg.Connections do
 		if v78.Name == arg2 then
-			if v78.Connection then
-				v78.Connection:Disconnect()
-			end
+			v78.Connection:Disconnect()
 			break
 		end
 	end
 end
 
 index3.NextFlag = function(arg)
-	arg.UnnamedFlags += 1
-	return string.format("flag_number_%s_%s", arg.UnnamedFlags, HttpService:GenerateGUID(false))
+	return string.format("flag_number_%s_%s", arg.UnnamedFlags + 1, HttpService:GenerateGUID(false))
 end
 
 index3.AddToTheme = function(arg, arg2, arg3)
@@ -613,7 +677,7 @@ index3.ToRich = function(arg, arg2, arg3)
 end
 
 index3.ReadConfigFile = function(arg, arg2)
-	if not hasFS or type(arg2) ~= "string" or arg2 == "" then
+	if type(arg2) ~= "string" or arg2 == "" then
 		return nil
 	end
 	local str8 = index3.Folders.Configs .. "/" .. arg2
@@ -652,18 +716,13 @@ index3.GetConfig = function(arg, arg2)
 	return HttpService:JSONEncode(t18)
 end
 
-local ignoredConfigKeys = { "Default", "Auto Load", "Macro Record" }
+local t18 = { "Default", "Auto Load", "Macro Record" }
 
 index3.LoadConfig = function(arg, arg2, currentConfig)
-	local okDecode, data2 = pcall(function()
-		return HttpService:JSONDecode(arg2)
-	end)
-	if not okDecode or type(data2) ~= "table" then
-		return false, "Invalid JSON"
-	end
+	local data2 = HttpService:JSONDecode(arg2)
 	local v78, v79 = index3:SafeCall(function()
 		for k_, v80 in data2 do
-			if not table.find(ignoredConfigKeys, tostring(k_)) then
+			if not table.find(t18, tostring(k_)) then
 				local v81 = index3.SetFlags[k_]
 				if v81 then
 					if type(v80) == "table" and v80.Key then
@@ -682,9 +741,6 @@ index3.LoadConfig = function(arg, arg2, currentConfig)
 end
 
 index3.AutoSave = function()
-	if not hasFS then
-		return
-	end
 	pcall(function()
 		if not index3.Loading then
 			return
@@ -693,35 +749,35 @@ index3.AutoSave = function()
 			return
 		end
 		if isfile(index3.Folders.Configs .. "/" .. configFileName) then
-			writefile(index3.Folders.Configs .. "/" .. configFileName, index3:GetConfig(configFileName))
+			if index3.CurrentConfig == configFileName then
+				writefile(index3.Folders.Configs .. "/" .. configFileName, index3:GetConfig(configFileName))
+			end
 		end
 	end)
 end
 
 index3.DeleteConfig = function(arg, arg2)
-	if not hasFS then
-		return
+	if isfile(index3.Folders.Configs .. "/" .. arg2) then
+		delfile(index3.Folders.Configs .. "/" .. arg2)
 	end
-	pcall(function()
-		if isfile(index3.Folders.Configs .. "/" .. arg2) then
-			delfile(index3.Folders.Configs .. "/" .. arg2)
-		end
-	end)
 end
 
 index3.RefreshConfigsList = function(arg, arg2)
-	if not hasFS or not arg2 then
-		return
-	end
-	local t19 = {}
-	pcall(function()
-		ensureFolders()
-		for k_, config in listfiles(index3.Folders.Configs) do
-			local fileName = tostring(config):match("([^/\\]+)$") or tostring(config)
-			table.insert(t19, fileName)
+	local names = {}
+	local ok, files = pcall(listfiles, index3.Folders.Configs)
+	if ok and type(files) == "table" then
+		for _, path in files do
+			local name = tostring(path):match([[([^/\]+)$]])
+			if name and name:lower():match("%.json$") then
+				table.insert(names, name)
+			end
 		end
-	end)
-	arg2:Refresh(t19)
+	end
+	table.sort(names)
+	if arg2 and arg2.Refresh then
+		arg2:Refresh(names)
+	end
+	return names
 end
 
 index3.ChangeItemTheme = function(arg, arg2, properties)
@@ -747,7 +803,7 @@ index3.ChangeTheme = function(arg, arg2, arg3)
 end
 
 index3.IsMouseOverFrame = function(arg, arg2)
-	if not arg2 or not arg2.Instance or not mouse then
+	if not arg2 or not arg2.Instance then
 		return false
 	end
 	local instance = arg2.Instance
@@ -764,9 +820,6 @@ index3.CompareVectors = function(arg, arg2, arg3)
 end
 
 index3.IsClipped = function(arg, arg2, arg3)
-	if not arg2 or not arg3 then
-		return false
-	end
 	local absolutePosition = arg3.AbsolutePosition
 	local n = absolutePosition + arg3.AbsoluteSize
 	local absolutePosition2 = arg2.AbsolutePosition
@@ -793,6 +846,9 @@ index3.UpdateText = function(arg)
 end
 
 index3.MakeBlurred = function(arg, arg2, arg3)
+	if index3.Blur == false then
+		return
+	end
 	local instance = arg2.Instance
 	local v78 = instance
 	local tween = index5:Create("Part", {
@@ -804,8 +860,8 @@ index3.MakeBlurred = function(arg, arg2, arg3)
 	local tween3 = index5:Create("DepthOfFieldEffect", {
 		Parent = Lighting, Enabled = true, FarIntensity = 0, FocusDistance = 0, InFocusRadius = 1000, NearIntensity = 1, Name = "",
 	})
-	table.insert(index3.BlurObjects, tween.Instance)
-	table.insert(index3.BlurObjects, tween3.Instance)
+	table.insert(index3.Extra, tween)
+	table.insert(index3.Extra, tween3)
 	local n = 0
 	local b15 = false
 	index3:Connect(RunService.RenderStepped, function(arg4)
@@ -814,12 +870,6 @@ index3.MakeBlurred = function(arg, arg2, arg3)
 			return
 		end
 		n = 0
-		if not currentCamera then
-			currentCamera = workspace.CurrentCamera
-			if not currentCamera then
-				return
-			end
-		end
 		if not (arg3.IsOpen and instance.Visible) then
 			if b15 then
 				b15 = false
@@ -867,16 +917,13 @@ index3.CreateColorpicker = function(arg, arg2)
 		Flag = arg2.Flag, Hue = 0, Saturation = 0, Value = 0, Alpha = 0, Color = Color3.fromRGB(0, 0, 0), HexValue = "#000000",
 		SavedColors = {}, IsOpen = false,
 	}
-	local isCompact = arg2.Compact == true
 	local t19 = {
 		ColorpickerButton = index5:Create("TextButton", {
 			Parent = arg2.Parent.Instance, FontFace = index3.Font, TextColor3 = Color3.fromRGB(0, 0, 0), Text = "", AutoButtonColor = false,
-			AnchorPoint = Vector2.new(0, 0.5), BackgroundTransparency = 1,
-			Size = isCompact and UDim2.new(0, 18, 0, 18) or UDim2.new(0, 100, 0, 20),
-			ZIndex = 3, TextSize = 14,
+			AnchorPoint = Vector2.new(0, 0.5), BackgroundTransparency = 1, Size = UDim2.new(0, 100, 0, 20), ZIndex = 2, TextSize = 14,
 		}),
 	}
-	if arg2.Parent2 and arg2.Parent2.Instance and not arg2.Parent2.Instance:FindFirstChild("nig") then
+	if not arg2.Parent2.Instance:FindFirstChild("nig") then
 		t19.PaletteIcon = index5:Create("ImageLabel", {
 			Parent = arg2.Parent2.Instance, ImageColor3 = Color3.fromRGB(141, 141, 150), Size = UDim2.new(0, 16, 0, 16),
 			AnchorPoint = Vector2.new(0.5, 1), Image = "rbxassetid://92464809279921", Name = "nig", BackgroundTransparency = 1,
@@ -890,17 +937,14 @@ index3.CreateColorpicker = function(arg, arg2)
 		end)
 	end
 	t19.Color = index5:Create("Frame", {
-		Parent = t19.ColorpickerButton.Instance,
-		Size = isCompact and UDim2.new(0, 16, 0, 16) or UDim2.new(0, 15, 0, 15),
-		Position = isCompact and UDim2.new(0.5, 0, 0.5, 0) or UDim2.new(0, 0, 0, 2),
-		AnchorPoint = isCompact and Vector2.new(0.5, 0.5) or Vector2.new(0, 0),
-		ZIndex = 3, BackgroundColor3 = Color3.fromRGB(124, 77, 255),
+		Parent = t19.ColorpickerButton.Instance, Size = UDim2.new(0, 15, 0, 15), Position = UDim2.new(0, 0, 0, 2), ZIndex = 2,
+		BackgroundColor3 = Color3.fromRGB(124, 77, 255),
 	})
 	index5:Create("UICorner", { Parent = t19.Color.Instance, CornerRadius = UDim.new(1, 0) })
 	t19.Text = index5:Create("TextLabel", {
 		Parent = t19.ColorpickerButton.Instance, FontFace = index3.Font, TextColor3 = Color3.fromRGB(240, 240, 240), Text = "#7842ff",
 		AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.new(0, 0, 0, 15), BackgroundTransparency = 1, Position = UDim2.new(0, 25, 0, 2),
-		ZIndex = 2, TextSize = 14, Visible = not isCompact,
+		ZIndex = 2, TextSize = 14,
 	})
 	t19.Text:AddToTheme({ TextColor3 = "Text" })
 	t19.ColorpickerWindow = index5:Create("TextButton", {
@@ -918,9 +962,11 @@ index3.CreateColorpicker = function(arg, arg2)
 	t19.Saturation = index5:Create("Frame", {
 		Parent = t19.Palette.Instance, Size = UDim2.new(1, 1, 1, 0),
 	})
+	local v78 = 1
+	local v79 = 0
 	index5:Create("UIGradient", {
 		Parent = t19.Saturation.Instance,
-		Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(1, 0) }),
+		Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(v78, v79) }),
 	})
 	index5:Create("UICorner", { Parent = t19.Saturation.Instance, CornerRadius = UDim.new(0, 4) })
 	t19.Value = index5:Create("Frame", {
@@ -950,19 +996,27 @@ index3.CreateColorpicker = function(arg, arg2)
 		Size = UDim2.new(1, 0, 1, 0), TextSize = 14,
 	})
 	index5:Create("UICorner", { Parent = t19.HueInline.Instance, CornerRadius = UDim.new(1, 0) })
-	index5:Create("UIGradient", {
-		Parent = t19.HueInline.Instance,
-		Name = "\0",
-		Color = ColorSequence.new({
-			ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 0, 0)),
-			ColorSequenceKeypoint.new(0.17, Color3.fromRGB(255, 255, 0)),
-			ColorSequenceKeypoint.new(0.33, Color3.fromRGB(0, 255, 0)),
-			ColorSequenceKeypoint.new(0.5, Color3.fromRGB(0, 255, 255)),
-			ColorSequenceKeypoint.new(0.67, Color3.fromRGB(0, 0, 255)),
-			ColorSequenceKeypoint.new(0.83, Color3.fromRGB(255, 0, 255)),
-			ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 0, 0)),
-		}),
-	})
+	local v80 = index5
+	local create = v80.Create
+	local t20 = { Parent = t19.HueInline.Instance, Name = "\0" }
+	local t21 = {}
+	local v81 = ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 0, 0))
+	local v82 = ColorSequenceKeypoint.new(0.17, Color3.fromRGB(255, 255, 0))
+	local v83 = ColorSequenceKeypoint.new(0.33, Color3.fromRGB(0, 255, 0))
+	local v84 = ColorSequenceKeypoint.new(0.5, Color3.fromRGB(0, 255, 255))
+	local v85 = ColorSequenceKeypoint.new(0.67, Color3.fromRGB(0, 0, 255))
+	local v86 = 0
+	local v87 = ColorSequenceKeypoint.new(0.83, Color3.fromRGB(255, 0, 255))
+	t21[1] = v81
+	t21[2] = v82
+	t21[3] = v83
+	t21[4] = v84
+	t21[5] = v85
+	t21[6] = v87
+	local values = table.pack(ColorSequenceKeypoint.new(1, Color3.fromRGB(255, v86, 0)))
+	table.move(values, 1, values.n, 7, t21)
+	t20.Color = ColorSequence.new(t21)
+	create(v80, "UIGradient", t20)
 	t19.HueDragger = index5:Create("Frame", {
 		Parent = t19.HueInline.Instance, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 15, 0.5, 0),
 		Size = UDim2.new(0, 12, 0, 12),
@@ -974,9 +1028,10 @@ index3.CreateColorpicker = function(arg, arg2)
 		TextSize = 14, BackgroundColor3 = Color3.fromRGB(90, 163, 255),
 	})
 	index5:Create("UICorner", { Parent = t19.Alpha.Instance, CornerRadius = UDim.new(1, 0) })
+	local v88 = 255
 	index5:Create("UIGradient", {
 		Parent = t19.Alpha.Instance,
-		Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(0, 0, 0)), ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 255, 255)) }),
+		Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(0, 0, 0)), ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 255, v88)) }),
 	})
 	t19.AlphaDragger = index5:Create("Frame", {
 		Parent = t19.Alpha.Instance, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 15, 0.5, 0), Size = UDim2.new(0, 12, 0, 12),
@@ -1135,20 +1190,22 @@ index3.CreateColorpicker = function(arg, arg2)
 	end
 	t18.Set = function(arg3, arg4, alpha)
 		if type(arg4) == "table" then
-			alpha = arg4[4]
+			alpha = arg4[4] or alpha
 			arg4 = Color3.fromRGB(arg4[1], arg4[2], arg4[3])
 		elseif type(arg4) == "string" then
-			local okHex, parsed = pcall(Color3.fromHex, arg4)
-			if not okHex then
-				return
-			end
-			arg4 = parsed
+			arg4 = Color3.fromHex(arg4)
 		end
+		local v89 = t18
+		local v90 = t18
+		local v91 = t18
 		local v92, v93, v94 = arg4:ToHSV()
-		t18.Hue = v92
-		t18.Saturation = v93
-		t18.Value = v94
-		t18.Alpha = type(alpha) == "number" and alpha or 0
+		v89.Hue = v92
+		v90.Saturation = v93
+		v91.Value = v94
+		if type(alpha) ~= "number" then
+			alpha = 1
+		end
+		t18.Alpha = math.clamp(alpha, 0, 1)
 		local v95 = math.clamp(1 - t18.Saturation, 0, 0.955)
 		local v96 = math.clamp(1 - t18.Value, 0, 0.955)
 		local v97 = math.clamp(t18.Alpha, 0, 0.955)
@@ -1209,7 +1266,8 @@ index3.CreateColorpicker = function(arg, arg2)
 			end)
 		end
 	end)
-	local function addColor(arg3)
+	local AddColor
+	AddColor = function(arg3)
 		local n = #t18.SavedColors + 1
 		local tween = index5:Create("TextButton", {
 			Parent = t19.SavedColors.Instance, FontFace = index3.Font, TextColor3 = Color3.fromRGB(0, 0, 0), Text = "",
@@ -1234,16 +1292,28 @@ index3.CreateColorpicker = function(arg, arg2)
 		end)
 		tween:Tween(nil, { BackgroundTransparency = 0 })
 	end
-	local presetColors = {
-		Color3.fromRGB(245, 114, 66), Color3.fromRGB(245, 66, 191), Color3.fromRGB(124, 54, 245),
-		Color3.fromRGB(202, 110, 255), Color3.fromRGB(250, 142, 239), Color3.fromRGB(214, 200, 92),
-		Color3.fromRGB(255, 93, 48), Color3.fromRGB(255, 150, 56), Color3.fromRGB(0, 255, 0),
-		Color3.fromRGB(0, 116, 200), Color3.fromRGB(128, 0, 76), Color3.fromRGB(255, 194, 245),
-		Color3.fromRGB(255, 255, 255), Color3.fromRGB(255, 0, 0), Color3.fromRGB(171, 209, 255),
+	local t22 = {
+		Orange = Color3.fromRGB(245, 114, 66), Pink = Color3.fromRGB(245, 66, 191), Purple = Color3.fromRGB(124, 54, 245),
+		["Pink 2"] = Color3.fromRGB(202, 110, 255), ["Pink 3"] = Color3.fromRGB(250, 142, 239), Yellow = Color3.fromRGB(214, 200, 92),
+		["Orange 2"] = Color3.fromRGB(255, 93, 48), ["Orange 3"] = Color3.fromRGB(255, 150, 56), Green = Color3.fromRGB(0, 255, 0),
+		Blue = Color3.fromRGB(0, 116, 200), Maroon = Color3.fromRGB(128, 0, 76), ["Whiteish Pink"] = Color3.fromRGB(255, 194, 245),
+		White = Color3.fromRGB(255, 255, 255), Red = Color3.fromRGB(255, 0, 0), ["Sky Blue"] = Color3.fromRGB(171, 209, 255),
 	}
-	for _, col in presetColors do
-		addColor(col)
-	end
+	AddColor(t22.Orange)
+	AddColor(t22.Pink)
+	AddColor(t22.Purple)
+	AddColor(t22["Pink 2"])
+	AddColor(t22["Pink 3"])
+	AddColor(t22.Yellow)
+	AddColor(t22["Orange 2"])
+	AddColor(t22["Orange 3"])
+	AddColor(t22.Green)
+	AddColor(t22.Blue)
+	AddColor(t22.Maroon)
+	AddColor(t22["Whiteish Pink"])
+	AddColor(t22.White)
+	AddColor(t22.Red)
+	AddColor(t22["Sky Blue"])
 	t19.HEXInput:Connect("FocusLost", function()
 		local alpha = t18.Alpha
 		t18:Set(tostring(t19.HEXInput.Instance.Text), alpha)
@@ -1266,7 +1336,7 @@ index3.CreateColorpicker = function(arg, arg2)
 			if not t18.IsOpen then
 				return
 			end
-			if index3:IsMouseOverFrame(t19.ColorpickerWindow) or index3:IsMouseOverFrame(t19.ColorpickerButton) or (t19.PaletteIcon and index3:IsMouseOverFrame(t19.PaletteIcon) and not arg2.Section.IsSettings) then
+			if index3:IsMouseOverFrame(t19.ColorpickerWindow) or index3:IsMouseOverFrame(t19.PaletteIcon) and not arg2.Section.IsSettings then
 				return
 			end
 			t18:SetOpen(false)
@@ -1281,130 +1351,241 @@ index3.CreateColorpicker = function(arg, arg2)
 	return t18, t19
 end
 
-index3.CreateKeybind = function(arg, arg2)
-	local t19 = {
-		Flag = arg2.Flag,
-		Callback = arg2.Callback or function() end,
-		ModeSelected = arg2.Mode or "Toggle",
-		Key = "",
-		Value = "None",
-		Toggled = false,
-		Picking = false,
-	}
-	local btn = index5:Create("TextButton", {
-		Parent = arg2.Parent.Instance,
-		FontFace = index3.Font,
-		TextColor3 = Color3.fromRGB(240, 240, 240),
-		TextTransparency = 0.2,
-		Text = "None",
-		AutoButtonColor = false,
-		AutomaticSize = Enum.AutomaticSize.X,
-		Size = UDim2.new(0, 32, 0, 20),
-		ZIndex = 3,
-		TextSize = 12,
-		BackgroundColor3 = Color3.fromRGB(38, 36, 42),
-	})
-	btn:AddToTheme({ BackgroundColor3 = "Outline", TextColor3 = "Text" })
-	index5:Create("UICorner", { Parent = btn.Instance, CornerRadius = UDim.new(0, 4) })
-	index5:Create("UIPadding", { Parent = btn.Instance, PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) })
+local keybindModes = { "Toggle", "Hold", "Always" }
 
-	local keyListItem = nil
-	if index3.KeyList and arg2.Name then
-		keyListItem = index3.KeyList:Add(arg2.Name, t19.Value)
+local function parseKeyEnum(value)
+	if typeof(value) == "EnumItem" then
+		return value
 	end
-
-	t19.Get = function()
-		return t19.Key, t19.ModeSelected, t19.Toggled
+	if type(value) ~= "string" then
+		return nil
 	end
-
-	t19.Set = function(arg3, val)
-		if string.find(tostring(val), "Enum") then
-			t19.Key = tostring(val)
-			local name = val.Name == "Backspace" and "None" or val.Name
-			local display = string.gsub(string.gsub(keyNames[t19.Key] or string.gsub(name, "Enum.", "") or "None", "KeyCode.", ""), "UserInputType.", "") or "None"
-			t19.Value = display
-			btn.Instance.Text = display
-		elseif type(val) == "table" then
-			t19.Key = tostring(val.Key or Enum.KeyCode.E)
-			t19.ModeSelected = val.Mode or t19.ModeSelected or "Toggle"
-			local raw = keyNames[t19.Key] or string.gsub(tostring(val.Key == "Backspace" and "None" or val.Key), "Enum.", "")
-			local display = string.gsub(string.gsub(raw, "KeyCode.", ""), "UserInputType.", "")
-			t19.Value = display
-			btn.Instance.Text = display
-		end
-		index3.Flags[t19.Flag] = { Mode = t19.ModeSelected, Key = t19.Key, Toggled = t19.Toggled }
-		if keyListItem and arg2.Name then
-			keyListItem:Set(arg2.Name, t19.Value)
-			keyListItem:SetStatus(t19.Toggled)
-		end
-		t19.Picking = false
+	local kind, name = value:match("^Enum%.(%w+)%.(%w+)$")
+	if not kind then
+		return nil
 	end
-
-	t19.Press = function(arg3, state)
-		if t19.ModeSelected == "Toggle" then
-			t19.Toggled = not t19.Toggled
-		elseif t19.ModeSelected == "Hold" then
-			t19.Toggled = state and true or false
-		elseif t19.ModeSelected == "Always" then
-			t19.Toggled = true
-		end
-		index3.Flags[t19.Flag] = { Mode = t19.ModeSelected, Key = t19.Key, Toggled = t19.Toggled }
-		if keyListItem then
-			keyListItem:SetStatus(t19.Toggled)
-		end
-		if t19.Callback then
-			index3:SafeCall(t19.Callback, t19.Toggled)
-		end
-	end
-
-	btn:Connect("MouseButton1Click", function()
-		t19.Picking = true
-		btn.Instance.Text = "..."
-		local conn = nil
-		conn = UserInputService.InputBegan:Connect(function(input)
-			if input.UserInputType == Enum.UserInputType.Keyboard then
-				t19:Set(input.KeyCode)
-			else
-				t19:Set(input.UserInputType)
-			end
-			conn:Disconnect()
-			conn = nil
-		end)
+	local ok, item = pcall(function()
+		return Enum[kind][name]
 	end)
+	return ok and item or nil
+end
 
-	index3:Connect(UserInputService.InputBegan, function(input, gameProcessed)
-		if gameProcessed or t19.Picking or t19.Value == "None" then
+-- compact keybind (used by Toggle:Keybind). Left click = pick key, right click = change mode.
+index3.CreateKeybind = function(arg, opts)
+	opts = opts or {}
+	local kb = {
+		Flag = opts.Flag, Name = opts.Name or "Keybind", Mode = opts.Mode or "Toggle", Method = opts.Method,
+		Key = "None", Value = "None", KeyEnum = nil, Toggled = false, Picking = false, PickedAt = 0,
+		Callback = opts.Callback or function() end,
+	}
+	if kb.Method and table.find(keybindModes, kb.Method) then
+		kb.Mode = kb.Method
+	else
+		kb.Method = nil
+	end
+	if not table.find(keybindModes, kb.Mode) then
+		kb.Mode = "Toggle"
+	end
+
+	local items = {}
+	items.Button = index5:Create("TextButton", {
+		Parent = opts.Parent.Instance, FontFace = index3.Font, TextColor3 = Color3.fromRGB(240, 240, 240),
+		TextTransparency = 0.3, Text = "None", AutoButtonColor = false, AutomaticSize = Enum.AutomaticSize.X,
+		Size = UDim2.new(0, 0, 0, 20), ZIndex = 4, TextSize = 13, BackgroundColor3 = Color3.fromRGB(38, 36, 42),
+	})
+	items.Button:AddToTheme({ BackgroundColor3 = "Outline", TextColor3 = "Text" })
+	index5:Create("UICorner", { Parent = items.Button.Instance, CornerRadius = UDim.new(0, 4) })
+	index5:Create("UIPadding", {
+		Parent = items.Button.Instance, PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8),
+	})
+	kb.Items = items
+
+	local entry = index3.KeyList and index3.KeyList:Add(kb.Name, "None") or nil
+
+	local function refreshText()
+		local text = kb.Value
+		if kb.Mode ~= "Toggle" then
+			text = text .. " [" .. kb.Mode .. "]"
+		end
+		items.Button.Instance.Text = text
+		if entry then
+			entry:Set(kb.Name, kb.Value)
+			entry:SetStatus(kb.Toggled)
+		end
+	end
+
+	local function pushFlag()
+		if kb.Flag then
+			index3.Flags[kb.Flag] = { Mode = kb.Mode, Key = kb.Key, Toggled = kb.Toggled }
+		end
+	end
+
+	-- event: "down" | "up" | "set"
+	local function fire(event)
+		pushFlag()
+		refreshText()
+		if event == "set" then
 			return
 		end
-		if tostring(input.KeyCode) == t19.Key or tostring(input.UserInputType) == t19.Key then
-			if t19.ModeSelected == "Toggle" then
-				t19:Press()
-			elseif t19.ModeSelected == "Hold" or t19.ModeSelected == "Always" then
-				t19:Press(true)
-			end
+		if opts.Target then
+			opts.Target:Set(kb.Toggled)
 		end
+		index3:SafeCall(kb.Callback, kb.Toggled)
+	end
+
+	local function matches(input)
+		local key = kb.KeyEnum
+		if not key then
+			return false
+		end
+		if key.EnumType == Enum.KeyCode then
+			return input.KeyCode == key
+		end
+		return input.UserInputType == key
+	end
+
+	function kb:SetKey(value)
+		local enum = parseKeyEnum(value)
+		kb.KeyEnum = enum
+		kb.Key = enum and tostring(enum) or "None"
+		kb.Value = enum and enum.Name or "None"
+		fire("set")
+	end
+
+	function kb:SetMode(mode)
+		if kb.Method then
+			mode = kb.Method
+		end
+		if not table.find(keybindModes, mode) then
+			return
+		end
+		kb.Mode = mode
+		kb.Toggled = (mode == "Always")
+		if mode == "Always" and opts.Target then
+			opts.Target:Set(true)
+		end
+		fire("set")
+	end
+
+	function kb:Set(value)
+		if type(value) == "table" then
+			if value.Mode then
+				kb:SetMode(value.Mode)
+			end
+			if value.Key ~= nil then
+				kb:SetKey(value.Key)
+			end
+		elseif type(value) == "string" and table.find(keybindModes, value) then
+			kb:SetMode(value)
+		else
+			kb:SetKey(value)
+		end
+	end
+
+	function kb:Get()
+		return kb.KeyEnum, kb.Mode, kb.Toggled
+	end
+
+	function kb:SetVisibility(visible)
+		items.Button.Instance.Visible = visible
+	end
+
+	local pickConnection = nil
+	local function stopPicking()
+		kb.Picking = false
+		kb.PickedAt = os.clock()
+		if pickConnection then
+			pickConnection:Disconnect()
+			pickConnection = nil
+		end
+		refreshText()
+	end
+
+	local function startPicking()
+		if kb.Picking then
+			return
+		end
+		kb.Picking = true
+		items.Button.Instance.Text = "..."
+		pickConnection = UserInputService.InputBegan:Connect(function(input)
+			local inputType = input.UserInputType
+			if inputType == Enum.UserInputType.Keyboard then
+				if input.KeyCode == Enum.KeyCode.Backspace then
+					kb:SetKey(nil)
+				elseif input.KeyCode ~= Enum.KeyCode.Escape then
+					kb:SetKey(input.KeyCode)
+				end
+			elseif inputType == Enum.UserInputType.MouseButton2 or inputType == Enum.UserInputType.MouseButton3 then
+				kb:SetKey(inputType)
+			elseif inputType ~= Enum.UserInputType.MouseButton1 and inputType ~= Enum.UserInputType.Touch then
+				return
+			end
+			stopPicking()
+		end)
+	end
+
+	items.Button:Connect("MouseButton1Click", startPicking)
+	items.Button:Connect("MouseButton2Click", function(_, state)
+		if state and state ~= Enum.UserInputState.Begin then
+			return
+		end
+		if kb.Method or kb.Picking then
+			return
+		end
+		local idx = table.find(keybindModes, kb.Mode) or 1
+		kb:SetMode(keybindModes[idx % #keybindModes + 1])
+	end)
+	items.Button:OnHover(function()
+		items.Button:Tween(nil, { TextTransparency = 0 })
+	end)
+	items.Button:OnHoverLeave(function()
+		items.Button:Tween(nil, { TextTransparency = 0.3 })
+	end)
+
+	index3:Connect(UserInputService.InputBegan, function(input)
+		if kb.Picking or not kb.KeyEnum or os.clock() - kb.PickedAt < 0.15 then
+			return
+		end
+		if UserInputService:GetFocusedTextBox() then
+			return
+		end
+		if not matches(input) then
+			return
+		end
+		if kb.Mode == "Toggle" then
+			if opts.Target then
+				kb.Toggled = not opts.Target.Value
+			else
+				kb.Toggled = not kb.Toggled
+			end
+		else
+			kb.Toggled = true
+		end
+		fire("down")
 	end)
 
 	index3:Connect(UserInputService.InputEnded, function(input)
-		if t19.Picking or t19.Value == "None" then
+		if kb.Mode ~= "Hold" or not kb.Toggled or not matches(input) then
 			return
 		end
-		if tostring(input.KeyCode) == t19.Key or tostring(input.UserInputType) == t19.Key then
-			if t19.ModeSelected == "Hold" then
-				t19:Press(false)
-			elseif t19.ModeSelected == "Always" then
-				t19:Press(true)
-			end
-		end
+		kb.Toggled = false
+		fire("up")
 	end)
 
-	if arg2.Default then
-		t19:Set(arg2.Default)
+	if opts.Default ~= nil then
+		kb:Set({ Mode = kb.Mode, Key = opts.Default })
+	else
+		pushFlag()
+		refreshText()
 	end
-	index3.SetFlags[t19.Flag] = function(val)
-		t19:Set(val)
+
+	if kb.Flag then
+		index3.SetFlags[kb.Flag] = function(value)
+			kb:Set(value)
+		end
 	end
-	return t19, btn
+
+	return kb
 end
 
 index3.KeybindList = function(arg, arg2)
@@ -1429,15 +1610,19 @@ index3.KeybindList = function(arg, arg2)
 		AnchorPoint = Vector2.new(0, 0.5), Image = "rbxassetid://81598136527047", BackgroundTransparency = 1,
 		Position = UDim2.new(0, 15, 0.5, 0), ZIndex = 2,
 	})
-	index5:Create("UIGradient", {
+	local v78 = index5
+	local create = v78.Create
+	local v79 = "UIGradient"
+	local v80 = 1
+	create(v78, v79, {
 		Parent = t18.Icon.Instance, Name = "\0",
-		Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(125, 125, 125)), ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 255, 255)) }),
+		Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(125, 125, 125)), ColorSequenceKeypoint.new(v80, Color3.fromRGB(255, 255, 255)) }),
 	}):AddToTheme({ Color = function()
 		local accentGradient = index3.Theme.AccentGradient
 		return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(1, accentGradient) })
 	end })
 	t18.Title = index5:Create("TextLabel", {
-		Parent = t18.Top.Instance, FontFace = index3.Font, TextColor3 = Color3.fromRGB(248, 248, 248), Text = arg2 or "Keybinds",
+		Parent = t18.Top.Instance, FontFace = index3.Font, TextColor3 = Color3.fromRGB(248, 248, 248), Text = arg2,
 		AutomaticSize = Enum.AutomaticSize.X, AnchorPoint = Vector2.new(0, 0.5), Size = UDim2.new(0, 0, 0, 15), BackgroundTransparency = 1,
 		Position = UDim2.new(0, 45, 0.5, -1), ZIndex = 2, TextSize = 15,
 	})
@@ -1463,8 +1648,8 @@ index3.KeybindList = function(arg, arg2)
 		PaddingLeft = UDim.new(0, 8),
 	})
 	index5:Create("UIPadding", { Parent = t18.KeybindsList.Instance, PaddingRight = UDim.new(0, 12) })
-	keyList.SetVisibility = function(arg3, visible)
-		t18.KeybindsList.Instance.Visible = visible and true or false
+	keyList.SetVisibility = function()
+		t18.KeybindsList.Instance.Visible = false
 	end
 	keyList.Add = function(arg3, arg4, arg5)
 		local tween = index5:Create("TextButton", {
@@ -1508,6 +1693,13 @@ index3.KeybindList = function(arg, arg2)
 end
 
 index3.Notification = function(arg, arg2)
+	if type(arg2) ~= "table" then
+		arg2 = { Title = tostring(arg2 or "Notification") }
+	end
+	arg2.Title = tostring(arg2.Title or "Notification")
+	arg2.Description = tostring(arg2.Description or arg2.Content or "")
+	arg2.Duration = tonumber(arg2.Duration) or 3
+	arg2.Icon = tostring(arg2.Icon or "73789337996373"):gsub("rbxassetid://", "")
 	local t18 = {
 		Notification = index5:Create("Frame", {
 			Parent = index3.NotifHolder.Instance, BackgroundTransparency = 0.34999999403953552, AutomaticSize = Enum.AutomaticSize.XY,
@@ -1515,7 +1707,7 @@ index3.Notification = function(arg, arg2)
 		}),
 	}
 	t18.Title = index5:Create("TextLabel", {
-		Parent = t18.Notification.Instance, FontFace = index3.Font, TextColor3 = Color3.fromRGB(255, 255, 255), Text = arg2.Title or "Notification",
+		Parent = t18.Notification.Instance, FontFace = index3.Font, TextColor3 = Color3.fromRGB(255, 255, 255), Text = arg2.Title,
 		BackgroundTransparency = 1, Size = UDim2.new(0, 0, 0, 15), RichText = true, AutomaticSize = Enum.AutomaticSize.XY, TextSize = 14,
 	})
 	t18.Title:AddToTheme({ TextColor3 = "Text" })
@@ -1526,7 +1718,7 @@ index3.Notification = function(arg, arg2)
 	index5:Create("UICorner", { Parent = t18.Notification.Instance, CornerRadius = UDim.new(0, 5) })
 	t18.Description = index5:Create("TextLabel", {
 		Parent = t18.Notification.Instance, FontFace = index3.Font, TextColor3 = Color3.fromRGB(255, 255, 255),
-		TextTransparency = 0.30000001192092896, Text = arg2.Description or "", Size = UDim2.new(0, 0, 0, 15), RichText = true,
+		TextTransparency = 0.30000001192092896, Text = arg2.Description, Size = UDim2.new(0, 0, 0, 15), RichText = true,
 		BackgroundTransparency = 1, Position = UDim2.new(0, 0, 0, 20), AutomaticSize = Enum.AutomaticSize.XY, TextSize = 14,
 	})
 	t18.Description:AddToTheme({ TextColor3 = "Text" })
@@ -1536,16 +1728,20 @@ index3.Notification = function(arg, arg2)
 		Size = UDim2.new(0, 0, 0, 6),
 	})
 	index5:Create("UICorner", { Parent = t18.Accent.Instance, CornerRadius = UDim.new(1, 0) })
-	index5:Create("UIGradient", {
+	local v78 = index5
+	local create = v78.Create
+	local v79 = "UIGradient"
+	local v80 = 1
+	create(v78, v79, {
 		Parent = t18.Accent.Instance, Name = "\0",
-		Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)), ColorSequenceKeypoint.new(1, Color3.fromRGB(143, 143, 143)) }),
+		Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)), ColorSequenceKeypoint.new(v80, Color3.fromRGB(143, 143, 143)) }),
 	}):AddToTheme({ Color = function()
 		local accentGradient = index3.Theme.AccentGradient
 		return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(1, accentGradient) })
 	end })
 	t18.Icon = index5:Create("ImageLabel", {
 		Parent = t18.Notification.Instance, ImageColor3 = Color3.fromRGB(255, 255, 255), AnchorPoint = Vector2.new(1, 0),
-		Image = "rbxassetid://" .. tostring(arg2.Icon or "73789337996373"), BackgroundTransparency = 1, Position = UDim2.new(1, 0, 0, 0), Size = UDim2.new(0, 16, 0, 16),
+		Image = "rbxassetid://" .. arg2.Icon, BackgroundTransparency = 1, Position = UDim2.new(1, 0, 0, 0), Size = UDim2.new(0, 16, 0, 16),
 	})
 	if not arg2.IconColor then
 		index5:Create("UIGradient", {
@@ -1562,7 +1758,6 @@ index3.Notification = function(arg, arg2)
 			Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, arg2.IconColor.Start), ColorSequenceKeypoint.new(1, end_) }),
 		})
 	end
-	local duration = arg2.Duration or 3
 	local absoluteSize = t18.Notification.Instance.AbsoluteSize
 	t18.Notification.Instance.Size = UDim2.new(0, 0, 0, 0)
 	for _, v81 in t18 do
@@ -1574,12 +1769,9 @@ index3.Notification = function(arg, arg2)
 			v81.Instance.ImageTransparency = 1
 		end
 	end
+	task.wait(0.2)
+	t18.Notification.Instance.AutomaticSize = Enum.AutomaticSize.Y
 	index3:Thread(function()
-		task.wait(0.1)
-		if not t18.Notification.Instance or not t18.Notification.Instance.Parent then
-			return
-		end
-		t18.Notification.Instance.AutomaticSize = Enum.AutomaticSize.Y
 		for _, v81 in t18 do
 			if v81.Instance:IsA("Frame") then
 				v81:Tween(TweenInfo.new(1, Enum.EasingStyle.Exponential, Enum.EasingDirection.Out, 0, false, 0), { BackgroundTransparency = 0 })
@@ -1589,9 +1781,9 @@ index3.Notification = function(arg, arg2)
 				v81:Tween(TweenInfo.new(1, Enum.EasingStyle.Exponential, Enum.EasingDirection.Out, 0, false, 0), { ImageTransparency = 0 })
 			end
 		end
-		t18.Notification:Tween(TweenInfo.new(1, Enum.EasingStyle.Exponential, Enum.EasingDirection.Out, 0, false, 0), { Size = UDim2.new(0, math.max(160, absoluteSize.X), 0, math.max(40, absoluteSize.Y)) })
-		t18.Accent:Tween(TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut), { Size = UDim2.new(1, 0, 0, 6) })
-		task.delay(duration + 0.15, function()
+		t18.Notification:Tween(TweenInfo.new(1, Enum.EasingStyle.Exponential, Enum.EasingDirection.Out, 0, false, 0), { Size = UDim2.new(0, absoluteSize.X, 0, absoluteSize.Y) })
+		t18.Accent:Tween(TweenInfo.new(arg2.Duration, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut), { Size = UDim2.new(1, 0, 0, 6) })
+		task.delay(arg2.Duration + 0.15, function()
 			for _, v81 in t18 do
 				if v81.Instance:IsA("Frame") then
 					v81:Tween(nil, { BackgroundTransparency = 1 })
@@ -1609,25 +1801,17 @@ index3.Notification = function(arg, arg2)
 end
 
 index3.Window = function(arg, arg2)
-	local t18 = arg2 or {}
-	if t18.Folder or t18.folder or t18.Directory or t18.directory then
-		index3:SetFolder(t18.Folder or t18.folder or t18.Directory or t18.directory)
+	local t18 = type(arg2) == "table" and arg2 or { Name = arg2 }
+	if t18.Folder or t18.folder then
+		index3:SetFolder(t18.Folder or t18.folder)
 	end
-	if hasFS then
-		pcall(function()
-			if not isfile(index3.Folders.Configs .. "/" .. configFileName) then
-				writefile(index3.Folders.Configs .. "/" .. configFileName, index3:GetConfig())
-			end
-		end)
+	index3:EnsureFolders()
+	if t18.Blur ~= nil then
+		index3.Blur = t18.Blur
 	end
 	local t19 = {
-		Name = t18.Name or t18.name or "Window",
-		SubName = t18.SubName or t18.subname or "UI Library",
-		Logo = t18.Logo or t18.logo or "0",
-		Pages = {},
-		Items = {},
-		IsOpen = true,
-		CurrentAlignment = "LeftTabs",
+		Name = t18.Name or t18.name or "Window", SubName = t18.SubName or t18.subname or "Fine-tuning for sure wins",
+		Logo = t18.Logo or t18.logo or "0", Pages = {}, Items = {}, IsOpen = false, CurrentAlignment = "LeftTabs",
 	}
 	local items = {
 		MainFrame = index5:Create("Frame", {
@@ -1729,7 +1913,8 @@ index3.Window = function(arg, arg2)
 	end
 	items.ResizeBR = f27(Vector2.new(1, 1), UDim2.new(1, -6, 1, -6), 1)
 	items.ResizeTL = f27(Vector2.new(0, 0), UDim2.new(0, 6, 0, 6), -1)
-	items.MainFrame:MakeResizeable(Vector2.new(items.MainFrame.Instance.AbsoluteSize.X, items.MainFrame.Instance.AbsoluteSize.Y), Vector2.new(9999, 9999))
+	local v78 = OriginalSizes
+	items.MainFrame:MakeResizeable(Vector2.new(items.MainFrame.Instance.AbsoluteSize.X, items.MainFrame.Instance.AbsoluteSize.Y), Vector2.new(9999, 9999), v78)
 	index3:MakeBlurred(items.MainFrame, t19)
 	items.LeftTabs = index5:Create("Frame", {
 		Parent = items.MainFrame.Instance, Visible = true, AnchorPoint = Vector2.new(1, 0), BackgroundTransparency = 0.15,
@@ -1784,7 +1969,7 @@ index3.Window = function(arg, arg2)
 	end)
 	items.FloatingButton = index5:Create("TextButton", {
 		Parent = index3.Holder.Instance, Text = "", AutoButtonColor = false, Position = UDim2.new(0.5, 0, 0, 20),
-		AnchorPoint = Vector2.new(0.5, 0), Visible = true, Size = UDim2.new(0, 50, 0, 50), BackgroundTransparency = 0.5, ZIndex = 127,
+		AnchorPoint = Vector2.new(0.5, 0), Visible = t18.FloatingButton ~= false, Size = UDim2.new(0, 50, 0, 50), BackgroundTransparency = 0.5, ZIndex = 127,
 		BackgroundColor3 = index3.Theme.Background,
 	})
 	items.FloatingButton:AddToTheme({ BackgroundColor3 = "Background" })
@@ -1792,28 +1977,18 @@ index3.Window = function(arg, arg2)
 	local b16 = false
 	local position3 = nil
 	local position4 = nil
-	local floatingMoved = false
 	local function f29(arg3)
 		local n = arg3.Position - position3
-		if n.Magnitude > 6 then
-			floatingMoved = true
-		end
 		items.FloatingButton:Tween(TweenInfo.new(0.16, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { Position = UDim2.new(position4.X.Scale, position4.X.Offset + n.X, position4.Y.Scale, position4.Y.Offset + n.Y) })
 	end
 	items.FloatingButton:Connect("InputBegan", function(arg3)
 		if arg3.UserInputType == Enum.UserInputType.MouseButton1 or arg3.UserInputType == Enum.UserInputType.Touch then
 			b16 = true
-			floatingMoved = false
 			position3 = arg3.Position
 			position4 = instance2.Position
-			local conn
-			conn = arg3.Changed:Connect(function()
+			arg3.Changed:Connect(function()
 				if arg3.UserInputState == Enum.UserInputState.End then
 					b16 = false
-					conn:Disconnect()
-					if not floatingMoved then
-						t19:SetOpen(not t19.IsOpen)
-					end
 				end
 			end)
 		end
@@ -1971,16 +2146,15 @@ index3.Window = function(arg, arg2)
 		BackgroundTransparency = 0.12,
 	})
 	items.___12:AddToTheme({ BackgroundColor3 = "Background" })
-	t19.SetTransparency = function(arg3, val)
-		local t = tonumber(val or index3.Flags.BackgroundTransparency) or 0
-		items.MainFrame.Instance.BackgroundTransparency = t
-		items.LeftTabs.Instance.BackgroundTransparency = t
+	t19.SetTransparency = function()
+		items.MainFrame.Instance.BackgroundTransparency = index3.Flags.BackgroundTransparency
+		items.LeftTabs.Instance.BackgroundTransparency = index3.Flags.BackgroundTransparency
 		if touchEnabled then
-			items.FloatingButton.Instance.BackgroundTransparency = t
+			items.FloatingButton.Instance.BackgroundTransparency = index3.Flags.BackgroundTransparency
 		end
 		for k_, v79 in items do
 			if k_:find("___") then
-				v79.Instance.BackgroundTransparency = t
+				v79.Instance.BackgroundTransparency = tonumber(index3.Flags.BackgroundTransparency)
 			end
 		end
 	end
@@ -2107,9 +2281,11 @@ index3.Window = function(arg, arg2)
 		index4:Create(parent, TweenInfo.new(0.5, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { CanvasPosition = Vector2.new(0, math.max(0, n - 10)) }, true)
 		local topBackground = arg3.Items.TopBackground
 		local backgroundColor3 = topBackground.Instance.BackgroundColor3
-		topBackground:Tween(TweenInfo.new(0.2, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { BackgroundColor3 = index3.Theme.Accent })
+		local t21 = { BackgroundColor3 = index3.Theme.Accent }
+		topBackground:Tween(TweenInfo.new(0.2, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), t21)
 		task.delay(0.6, function()
-			topBackground:Tween(TweenInfo.new(0.4, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { BackgroundColor3 = backgroundColor3 })
+			local t22 = { BackgroundColor3 = backgroundColor3 }
+			topBackground:Tween(TweenInfo.new(0.4, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), t22)
 		end)
 	end
 	local function f32(arg3, arg4)
@@ -2132,8 +2308,9 @@ index3.Window = function(arg, arg2)
 			Position = UDim2.new(0.5, 0, 0.5, 0), ZIndex = 55,
 		})
 		index5:Create("UIGradient", { Parent = tween3.Instance }):AddToTheme({ Color = function()
+			local v79 = 1
 			local accentGradient = index3.Theme.AccentGradient
-			return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(1, accentGradient) })
+			return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(v79, accentGradient) })
 		end })
 		local tween4 = index5:Create("TextLabel", {
 			Parent = tween.Instance, FontFace = index3.Font, TextColor3 = Color3.fromRGB(240, 240, 240), Text = "", RichText = true,
@@ -2178,7 +2355,9 @@ index3.Window = function(arg, arg2)
 		while true do
 			local v82, v83 = string.find(v79, v81, n)
 			if v82 then
-				str8 = (str8 .. string.sub(arg3, n, v82 - 1)) .. index3:ToRich(string.sub(arg3, v82, v83), index3.Theme.Accent)
+				local v84 = index3
+				local toRich = v84.ToRich
+				str8 = (str8 .. string.sub(arg3, n, v82 - 1)) .. toRich(v84, string.sub(arg3, v82, v83), index3.Theme.Accent)
 				n = v83 + 1
 				continue
 			end
@@ -2198,13 +2377,16 @@ index3.Window = function(arg, arg2)
 				local name2 = v80.Name or ""
 				local b19 = arg3 == ""
 				if not b19 then
-					b19 = string.find(string.lower(name), index3:EscapePattern(v79))
+					local escapePattern = index3.EscapePattern
+					b19 = string.find(string.lower(name), escapePattern(index3, v79))
 				end
 				if not b19 then
-					b19 = string.find(string.lower(description), index3:EscapePattern(v79))
+					local escapePattern = index3.EscapePattern
+					b19 = string.find(string.lower(description), escapePattern(index3, v79))
 				end
 				if not b19 then
-					b19 = string.find(string.lower(name2), index3:EscapePattern(v79))
+					local escapePattern = index3.EscapePattern
+					b19 = string.find(string.lower(name2), escapePattern(index3, v79))
 				end
 				if b19 then
 					local v82 = f32(v80, v81)
@@ -2353,9 +2535,10 @@ index3.Window = function(arg, arg2)
 		Parent = items2.CloseButton.Instance, Size = UDim2.new(0, 0, 0, 0), ZIndex = 2, BackgroundTransparency = 1,
 		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 0),
 	})
+	local v79 = 1
 	items2.Gradient = index5:Create("UIGradient", {
 		Parent = items2.Accent.Instance, Enabled = true, Rotation = -115,
-		Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)), ColorSequenceKeypoint.new(1, Color3.fromRGB(143, 143, 143)) }),
+		Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)), ColorSequenceKeypoint.new(v79, Color3.fromRGB(143, 143, 143)) }),
 	})
 	items2.Gradient:AddToTheme({ Color = function()
 		local accentGradient = index3.Theme.AccentGradient
@@ -2472,21 +2655,11 @@ index3.Window = function(arg, arg2)
 			t19:SetTransparency(arg3)
 		end,
 	})
-	local menuBindReady = false
 	t21:Keybind({
-		Name = "Menu Keybind",
-		Flag = "MenuBind",
-		Default = t18.MenuKeybind or t18.menukeybind or Enum.KeyCode.RightControl,
-		Method = "Toggle",
-		Callback = function()
-			if not menuBindReady then
-				return
-			end
-			t19:SetOpen(not t19.IsOpen)
-		end,
+		Name = "Menu Keybind", Flag = "MenuBind", Method = "Toggle",
+		Default = t18.MenuKeybind or t18.Keybind or Enum.KeyCode.RightControl,
+		Callback = function() end,
 	})
-	menuBindReady = true
-
 	t19.Items = items
 	local b19 = false
 	t19.SetCenter = function()
@@ -2524,6 +2697,11 @@ index3.Window = function(arg, arg2)
 			items.MainFrame.Instance.Visible = t19.IsOpen
 		end)
 	end
+	items.FloatingButton:Connect("InputBegan", function(arg3)
+		if arg3.UserInputType == Enum.UserInputType.MouseButton1 or arg3.UserInputType == Enum.UserInputType.Touch then
+			t19:SetOpen(not t19.IsOpen)
+		end
+	end)
 	t19.Init = function()
 		for _, v80 in t19.Pages do
 			if v80.Active then
@@ -2535,9 +2713,21 @@ index3.Window = function(arg, arg2)
 			end
 		end
 	end
-	t19.Unload = function()
+	t19.Toggle = function()
+		t19:SetOpen(not t19.IsOpen)
+	end
+	t19.Destroy = function()
 		index3:Unload()
 	end
+	index3:Connect(UserInputService.InputBegan, function(input)
+		if UserInputService:GetFocusedTextBox() then
+			return
+		end
+		local bind = index3.Flags.MenuBind
+		if bind and bind.Key and bind.Key ~= "None" and (tostring(input.KeyCode) == bind.Key or tostring(input.UserInputType) == bind.Key) then
+			t19:SetOpen(not t19.IsOpen)
+		end
+	end)
 	t19:SetCenter()
 	task.wait()
 	t19:SetOpen(true)
@@ -2569,23 +2759,30 @@ index3.Page = function(arg, arg2)
 	}
 	items.Inactive:AddToTheme({ BackgroundColor3 = "Accent" })
 	index5:Create("UICorner", { Parent = items.Inactive.Instance, CornerRadius = UDim.new(0, 5) })
-	items.Gradient = index5:Create("UIGradient", {
-		Parent = items.Inactive.Instance, Name = "\0",
-		Transparency = NumberSequence.new({
-			NumberSequenceKeypoint.new(0, 0.41874998807907104),
-			NumberSequenceKeypoint.new(0.445, 0.78125),
-			NumberSequenceKeypoint.new(0.751, 0.9375),
-			NumberSequenceKeypoint.new(1, 1),
-		}),
-	})
+	local v78 = index5
+	local create = v78.Create
+	local v79 = "UIGradient"
+	local t20 = { Parent = items.Inactive.Instance, Name = "\0" }
+	local t21 = {}
+	local v80 = NumberSequenceKeypoint.new(0, 0.41874998807907104)
+	local v81 = NumberSequenceKeypoint.new(0.445, 0.78125)
+	local v82 = NumberSequenceKeypoint.new(0.751, 0.9375)
+	t21[1] = v80
+	t21[2] = v81
+	t21[3] = v82
+	local values = table.pack(NumberSequenceKeypoint.new(1, 1))
+	table.move(values, 1, values.n, 4, t21)
+	t20.Transparency = NumberSequence.new(t21)
+	items.Gradient = create(v78, v79, t20)
 	items.Icon = index5:Create("ImageLabel", {
 		Parent = items.Inactive.Instance, ImageColor3 = Color3.fromRGB(255, 255, 255), Size = UDim2.new(0, 18, 0, 18),
 		AnchorPoint = Vector2.new(0, 0.5), Image = "rbxassetid://" .. t19.Icon, BackgroundTransparency = 1,
 		Position = UDim2.new(0, 16, 0.5, 0), ZIndex = 2,
 	})
 	index5:Create("UIGradient", { Parent = items.Icon.Instance, Rotation = -115 }):AddToTheme({ Color = function()
+		local v83 = 1
 		local accentGradient = index3.Theme.AccentGradient
-		return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(1, accentGradient) })
+		return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(v83, accentGradient) })
 	end })
 	items.Text = index5:Create("TextLabel", {
 		Parent = items.Inactive.Instance, FontFace = index3.Font, TextColor3 = Color3.fromRGB(240, 240, 240), Text = t19.Name,
@@ -2644,7 +2841,8 @@ index3.Page = function(arg, arg2)
 		for _, v84 in children do
 			local property = index4:GetProperty(v84)
 			if property then
-				if type(property) == "table" then
+				local v85 = "table"
+				if type(property) == v85 then
 					for _, v86 in property do
 						v83 = index4:FadeItem(v84, v86, active, index3.FadeSpeed)
 					end
@@ -2679,10 +2877,9 @@ end
 index3.Pages.GlobalChat = function(arg, arg2)
 	local globalChatt = {}
 	index3.GlobalChatt = globalChatt
-	local colIndex = arg2 or 1
 	local t18 = {
 		GlobalChat = index5:Create("Frame", {
-			Parent = arg.ColumnsData[colIndex].Instance, BackgroundTransparency = 0.30000001192092896, Position = UDim2.new(0, 0, 0, 0),
+			Parent = arg.ColumnsData[arg2].Instance, BackgroundTransparency = 0.30000001192092896, Position = UDim2.new(0, 0, 0, 0),
 			Size = UDim2.new(1, 0, 1, 0), ZIndex = 2, BackgroundColor3 = Color3.fromRGB(27, 25, 29),
 		}),
 	}
@@ -2741,8 +2938,9 @@ index3.Pages.GlobalChat = function(arg, arg2)
 		Parent = t18.Accent.Instance, Enabled = true, Rotation = -115,
 		Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)), ColorSequenceKeypoint.new(1, Color3.fromRGB(143, 143, 143)) }),
 	}):AddToTheme({ Color = function()
+		local v78 = 1
 		local accentGradient = index3.Theme.AccentGradient
-		return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(1, accentGradient) })
+		return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(v78, accentGradient) })
 	end })
 	t18.SendButton:OnHover(function()
 		t18.Accent:Tween(TweenInfo.new(index3.Tween.Time + 0.15, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 0 })
@@ -2783,22 +2981,22 @@ index3.Pages.GlobalChat = function(arg, arg2)
 		AnchorPoint = Vector2.new(1, 0.5), Size = UDim2.new(0, 0, 0, 15), BackgroundTransparency = 1, Position = UDim2.new(1, -20, 0.5, 0),
 		AutomaticSize = Enum.AutomaticSize.X, TextSize = 14,
 	})
-	local done = false
 	globalChatt.SetVisibility = function(arg3, visible)
 		t18.GlobalChat.Instance.Visible = visible
-		t18.GlobalChat.Instance.Parent = visible and arg.ColumnsData[colIndex].Instance or index3.UnusedHolder.Instance
+		t18.GlobalChat.Instance.Parent = visible and arg.Window.Items.MainFrame.Instance or index3.UnusedHolder.Instance
 	end
 	globalChatt.SetStatus = function(arg3, text, textColor3)
 		t18.StatusText.Instance.Text = text
 		t18.StatusText.Instance.TextColor3 = textColor3
 		t18.StatusCircle.Instance.BackgroundColor3 = textColor3
 	end
+	local Done = false
 	globalChatt.SetStatusText = function(arg3, text)
-		if not done then
+		if not Done then
 			t18.StatusText.Instance.TextColor3 = Color3.fromRGB(62, 255, 91)
 			t18.Glow.Instance.ImageColor3 = Color3.fromRGB(62, 255, 91)
 			t18.StatusCircle.Instance.BackgroundColor3 = Color3.fromRGB(62, 255, 91)
-			done = true
+			Done = true
 		end
 		t18.StatusText.Instance.Text = text
 	end
@@ -2886,9 +3084,7 @@ index3.Pages.GlobalChat = function(arg, arg2)
 		if globalChatt:GetTypedMessage() == "" then
 			return
 		end
-		if v78 then
-			v78()
-		end
+		v78()
 	end)
 	t18.Messages:Connect("ChildAdded", function()
 		task.wait()
@@ -2909,7 +3105,7 @@ end
 index3.Pages.Section = function(arg, arg2)
 	local t18 = arg2 or {}
 	local t19 = {
-		Window = arg.Window, Page = arg, Name = t18.Name or t18.name or "Section", Description = t18.Description or t18.description or "",
+		Window = arg.Window, Page = arg, Name = t18.Name or t18.name or "Section", Description = t18.Description or t18.Description or "",
 		Icon = t18.Icon or t18.icon or "123944728972740", Side = t18.Side or t18.side or 1, Items = {}, IsActive = true,
 		IsCollapsed = false, ExpandedHeight = nil, Elements = {},
 	}
@@ -2971,8 +3167,9 @@ index3.Pages.Section = function(arg, arg2)
 		Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)), ColorSequenceKeypoint.new(1, Color3.fromRGB(143, 143, 143)) }),
 	})
 	items.Gradient:AddToTheme({ Color = function()
+		local v78 = 1
 		local accentGradient = index3.Theme.AccentGradient
-		return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(1, accentGradient) })
+		return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(v78, accentGradient) })
 	end })
 	index5:Create("UICorner", { Parent = items.Top.Instance, CornerRadius = UDim.new(0, 4) })
 	items.Fill = index5:Create("Frame", {
@@ -3170,15 +3367,6 @@ index3.Sections.Toggle = function(arg, arg2)
 		TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3, TextSize = 14,
 	})
 	t20.Text:AddToTheme({ TextColor3 = "Text" })
-	t20.SubElements = index5:Create("Frame", {
-		Parent = t20.Toggle.Instance, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.new(1, -32, 0.5, 0), Size = UDim2.new(0, 0, 0, 20), AutomaticSize = Enum.AutomaticSize.X, ZIndex = 3,
-	})
-	index5:Create("UIListLayout", {
-		Parent = t20.SubElements.Instance, FillDirection = Enum.FillDirection.Horizontal,
-		HorizontalAlignment = Enum.HorizontalAlignment.Right, VerticalAlignment = Enum.VerticalAlignment.Center,
-		Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder,
-	})
 	t20.Indicator = index5:Create("Frame", {
 		Parent = t20.Toggle.Instance, Size = UDim2.new(0, 18, 0, 18), AnchorPoint = Vector2.new(1, 0.5),
 		Position = UDim2.new(1, -8, 0.5, 0), ZIndex = 3, BackgroundColor3 = Color3.fromRGB(38, 36, 42),
@@ -3201,14 +3389,25 @@ index3.Sections.Toggle = function(arg, arg2)
 		Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)), ColorSequenceKeypoint.new(1, Color3.fromRGB(143, 143, 143)) }),
 	})
 	t20.Gradient:AddToTheme({ Color = function()
+		local v78 = 1
 		local accentGradient = index3.Theme.AccentGradient
-		return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(1, accentGradient) })
+		return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(v78, accentGradient) })
 	end })
+	t20.SubElements = index5:Create("Frame", {
+		Parent = t20.Toggle.Instance, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -34, 0.5, 0),
+		Size = UDim2.new(0, 0, 0, 22), AutomaticSize = Enum.AutomaticSize.X, BackgroundTransparency = 1, ZIndex = 3,
+	})
+	index5:Create("UIListLayout", {
+		Parent = t20.SubElements.Instance, FillDirection = Enum.FillDirection.Horizontal,
+		HorizontalAlignment = Enum.HorizontalAlignment.Right, VerticalAlignment = Enum.VerticalAlignment.Center,
+		Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder,
+	})
 	t20.Toggle:OnHover(function()
 		t20.Toggle:Tween(TweenInfo.new(0.15, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { BackgroundTransparency = 0.15 })
 	end)
 	t20.Toggle:OnHoverLeave(function()
-		t20.Toggle:Tween(TweenInfo.new(0.15, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { BackgroundTransparency = 0 })
+		local t21 = { BackgroundTransparency = 0 }
+		t20.Toggle:Tween(TweenInfo.new(0.15, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), t21)
 	end)
 	t19.Get = function()
 		return t19.Value
@@ -3240,22 +3439,26 @@ index3.Sections.Toggle = function(arg, arg2)
 		if arg4 then
 			t20.Text:Tween(TweenInfo.new(1, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Position = UDim2.new(0, 14, 0.5, 0) })
 			t20.Indicator:Tween(TweenInfo.new(1, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Position = UDim2.new(1, -8, 0.5, 0) })
+			t20.SubElements:Tween(TweenInfo.new(1, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Position = UDim2.new(1, -34, 0.5, 0) })
 			t20.AccentBar:Tween(TweenInfo.new(1, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Position = UDim2.new(0, 4, 0.5, 0) })
 		else
 			t20.Text.Instance.Position = UDim2.new(0, 74, 0.5, 0)
 			t20.Indicator.Instance.Position = UDim2.new(1, 52, 0.5, 0)
+			t20.SubElements.Instance.Position = UDim2.new(1, 26, 0.5, 0)
 			t20.AccentBar.Instance.Position = UDim2.new(0, -20, 0.5, 0)
 		end
 	end
 	local items = {}
 	t19.Settings = function(arg3, arg4)
-		local panelHeight = type(arg4) == "number" and arg4 or 160
+		arg4 = tonumber(arg4) or 170
 		local settings_ = { IsOpen = false, Name = "", Items = {}, IsSettings = true, Elements = {} }
-		t19.Settings = settings_
+		t19.Settings = function()
+			return settings_
+		end
 		items = {}
 		items.Settings = index5:Create("Frame", {
 			Parent = index3.UnusedHolder.Instance, Visible = false, AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.new(0.89496046304702759, 0, 0.29451856017112732, 0), Size = UDim2.new(0, 245, 0, panelHeight), ZIndex = 2,
+			Position = UDim2.new(0.89496046304702759, 0, 0.29451856017112732, 0), Size = UDim2.new(0, 245, 0, 159), ZIndex = 2,
 			AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = Color3.fromRGB(21, 21, 24),
 		})
 		items.Settings:AddToTheme({ BackgroundColor3 = "Background" })
@@ -3294,8 +3497,9 @@ index3.Sections.Toggle = function(arg, arg2)
 			Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)), ColorSequenceKeypoint.new(1, Color3.fromRGB(143, 143, 143)) }),
 		})
 		items.Gradient:AddToTheme({ Color = function()
+			local v78 = 1
 			local accentGradient = index3.Theme.AccentGradient
-			return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(1, accentGradient) })
+			return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(v78, accentGradient) })
 		end })
 		index5:Create("UICorner", { Parent = items.Accent.Instance, CornerRadius = UDim.new(0, 4) })
 		index5:Create("UICorner", { Parent = items.Button.Instance, CornerRadius = UDim.new(0, 4) })
@@ -3330,8 +3534,8 @@ index3.Sections.Toggle = function(arg, arg2)
 				items.Settings.Instance.Visible = true
 				items.Settings.Instance.Parent = index3.Holder.Instance
 				connection = RunService.RenderStepped:Connect(function()
-					items.Settings.Instance.Position = UDim2.new(0, t20.Toggle.Instance.AbsolutePosition.X + t20.Toggle.Instance.AbsoluteSize.X / 1.9 + 15, 0, t20.Toggle.Instance.AbsolutePosition.Y + t20.Toggle.Instance.AbsoluteSize.Y + panelHeight / 1.9)
-					items.Settings.Instance.Size = UDim2.new(0, 245, 0, panelHeight)
+					items.Settings.Instance.Position = UDim2.new(0, t20.Toggle.Instance.AbsolutePosition.X + t20.Toggle.Instance.AbsoluteSize.X / 1.9 + 15, 0, t20.Toggle.Instance.AbsolutePosition.Y + t20.Toggle.Instance.AbsoluteSize.Y + arg4 / 1.9)
+					items.Settings.Instance.Size = UDim2.new(0, 245, 0, arg4)
 				end)
 				for _, v78 in index3.OpenFrames do
 					if v78 ~= settings_ then
@@ -3386,7 +3590,7 @@ index3.Sections.Toggle = function(arg, arg2)
 		end)
 		index3:Connect(UserInputService.InputBegan, function(arg5)
 			if arg5.UserInputType == Enum.UserInputType.MouseButton1 or arg5.UserInputType == Enum.UserInputType.Touch then
-				if index3:IsMouseOverFrame(items.Settings) or index3:IsMouseOverFrame(items.SettingsIcon) then
+				if index3:IsMouseOverFrame(items.Settings) then
 					return
 				end
 				settings_:SetOpen(false)
@@ -3396,48 +3600,40 @@ index3.Sections.Toggle = function(arg, arg2)
 		setmetatable(settings_, index3.Sections)
 		return settings_
 	end
-	local colorpickerBtn = nil
-	local keybindBtn = nil
 	t19.Colorpicker = function(arg3, arg4)
-		local t21 = arg4 or {}
-		local t22 = {
-			Window = t19.Window, Page = t19.Page, Section = t19.Section, Flag = t21.Flag or t21.flag or index3:NextFlag(),
-			Default = t21.Default or t21.default or Color3.fromRGB(255, 255, 255),
-			Callback = t21.Callback or t21.callback or function() end,
-			Alpha = t21.Alpha or t21.alpha or false,
-		}
-		local cp, cpItems = index3:CreateColorpicker({
-			Parent = t20.SubElements, Page = t22.Page, Section = t22.Section, Flag = t22.Flag, Default = t22.Default,
-			Callback = t22.Callback, Alpha = t22.Alpha, Compact = true,
+		local o = arg4 or {}
+		local holder = index5:Create("Frame", {
+			Parent = t20.Toggle.Instance, Visible = false, BackgroundTransparency = 1, Size = UDim2.new(0, 0, 0, 0),
 		})
-		colorpickerBtn = cpItems.ColorpickerButton
-		return cp
+		local picker, pickerItems = index3:CreateColorpicker({
+			Parent = t20.SubElements, Parent2 = holder, Page = t19.Page, Section = t19.Section,
+			Flag = o.Flag or o.flag or index3:NextFlag(),
+			Default = o.Default or o.default or Color3.fromRGB(255, 255, 255),
+			Callback = o.Callback or o.callback or function() end,
+			Alpha = o.Alpha or o.alpha or false,
+		})
+		pickerItems.ColorpickerButton.Instance.Size = UDim2.new(0, 20, 0, 20)
+		pickerItems.ColorpickerButton.Instance.ZIndex = 4
+		pickerItems.Text.Instance.Visible = false
+		pickerItems.Color.Instance.Position = UDim2.new(0, 1, 0, 1)
+		pickerItems.Color.Instance.Size = UDim2.new(0, 18, 0, 18)
+		pickerItems.Color.Instance.ZIndex = 4
+		return picker
 	end
 	t19.Keybind = function(arg3, arg4)
-		local t21 = arg4 or {}
-		local t22 = {
-			Window = t19.Window, Page = t19.Page, Section = t19.Section, Flag = t21.Flag or t21.flag or index3:NextFlag(),
-			Default = t21.Default or t21.default or Enum.KeyCode.E,
-			Callback = t21.Callback or t21.callback or function() end,
-			Mode = t21.Mode or t21.mode or "Toggle",
-			Name = t19.Name,
-		}
-		local kb, kbBtn = index3:CreateKeybind({
-			Parent = t20.SubElements, Page = t22.Page, Section = t22.Section, Flag = t22.Flag, Default = t22.Default, Mode = t22.Mode,
-			Callback = t22.Callback, Name = t22.Name,
+		local o = arg4 or {}
+		return index3:CreateKeybind({
+			Parent = t20.SubElements, Name = t19.Name, Flag = o.Flag or o.flag or index3:NextFlag(),
+			Default = o.Default or o.default, Mode = o.Mode or o.mode or "Toggle", Method = o.Method or o.method,
+			Callback = o.Callback or o.callback, Target = (o.BindToggle ~= false) and t19 or nil,
 		})
-		keybindBtn = kbBtn
-		return kb
 	end
 	t20.Toggle:Connect("InputBegan", function(arg3)
 		if arg3.UserInputType == Enum.UserInputType.MouseButton1 or arg3.UserInputType == Enum.UserInputType.Touch then
 			if t20.SettingsIcon and index3:IsMouseOverFrame(t20.SettingsIcon) then
 				return
 			end
-			if colorpickerBtn and index3:IsMouseOverFrame(colorpickerBtn) then
-				return
-			end
-			if keybindBtn and index3:IsMouseOverFrame(keybindBtn) then
+			if index3:IsMouseOverFrame(t20.SubElements) then
 				return
 			end
 			t19:Set(not t19.Value)
@@ -3475,16 +3671,18 @@ index3.Sections.Button = function(arg, arg2)
 	index5:Create("UICorner", { Parent = t20.AccentBar.Instance, CornerRadius = UDim.new(1, 0) })
 	t20.AccentBarGradient = index5:Create("UIGradient", { Parent = t20.AccentBar.Instance, Enabled = false, Rotation = 90 })
 	t20.AccentBarGradient:AddToTheme({ Color = function()
+		local v78 = 1
 		local accentGradient = index3.Theme.AccentGradient
-		return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(1, accentGradient) })
+		return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(v78, accentGradient) })
 	end })
 	t20.Accent = index5:Create("Frame", {
 		Parent = t20.Button.Instance, Size = UDim2.new(0, 0, 0, 0), ZIndex = 2, BackgroundTransparency = 1,
 		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 0),
 	})
+	local v78 = 1
 	t20.Gradient = index5:Create("UIGradient", {
 		Parent = t20.Accent.Instance, Enabled = true, Rotation = -115,
-		Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)), ColorSequenceKeypoint.new(1, Color3.fromRGB(143, 143, 143)) }),
+		Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)), ColorSequenceKeypoint.new(v78, Color3.fromRGB(143, 143, 143)) }),
 	})
 	t20.Gradient:AddToTheme({ Color = function()
 		local accentGradient = index3.Theme.AccentGradient
@@ -3533,6 +3731,12 @@ index3.Sections.Button = function(arg, arg2)
 		if t19.Icon then
 			t20.Icon:Tween(nil, { ImageColor3 = index3.Theme.Text, ImageTransparency = 0.3 })
 		end
+	end
+	t19.SetText = function(_, text)
+		t20.Text.Instance.Text = tostring(text)
+	end
+	t19.SetCallback = function(_, callback)
+		t19.Callback = callback
 	end
 	t20.Button:Connect("MouseButton1Down", function()
 		t19:Press()
@@ -3603,8 +3807,9 @@ index3.Sections.Slider = function(arg, arg2)
 		Parent = t20.Accent.Instance, Rotation = -102,
 		Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)), ColorSequenceKeypoint.new(1, Color3.fromRGB(166, 166, 166)) }),
 	}):AddToTheme({ Color = function()
+		local v78 = 1
 		local accentGradient = index3.Theme.AccentGradient
-		return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(1, accentGradient) })
+		return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(v78, accentGradient) })
 	end })
 	t20.Plus = index5:Create("TextButton", {
 		Parent = t20.Slider.Instance, FontFace = index3.Font, TextColor3 = Color3.fromRGB(240, 240, 240),
@@ -3709,7 +3914,7 @@ index3.Sections.Dropdown = function(arg, arg2)
 	t19.OptionHolderSize = t18.OptionHolderSize or t18.optionholder or 200
 	t19.Multi = t18.Multi or t18.multi or false
 	t19.Searchable = t18.Searchable or t18.searchable or false
-	t19.Value = t19.Multi and {} or nil
+	t19.Value = {}
 	t19.Options = {}
 	t19.OptionsWithIndexes = {}
 	t19.IsOpen = false
@@ -3825,14 +4030,14 @@ index3.Sections.Dropdown = function(arg, arg2)
 		t20.ArrowIcon:Tween(nil, { ImageColor3 = Color3.fromRGB(141, 141, 150) })
 		t20.Gradient.Instance.Enabled = false
 	end)
+	local Debounce = false
 	local connection = nil
-	local debounce = false
 	t19.SetOpen = function(arg3, isOpen)
-		if debounce then
+		if Debounce then
 			return
 		end
 		t19.IsOpen = isOpen
-		debounce = true
+		Debounce = true
 		if t19.IsOpen then
 			t20.OptionHolder.Instance.Visible = true
 			t20.OptionHolder.Instance.Parent = index3.Holder.Instance
@@ -3892,21 +4097,17 @@ index3.Sections.Dropdown = function(arg, arg2)
 				end
 			end
 		end
-		if v78 then
-			v78.Tween.Completed:Connect(function()
-				debounce = false
-				t20.OptionHolder.Instance.Visible = t19.IsOpen
-				task.wait(0.2)
-				t20.OptionHolder.Instance.Parent = not t19.IsOpen and index3.UnusedHolder.Instance or index3.Holder.Instance
-			end)
-		else
-			debounce = false
-		end
+		v78.Tween.Completed:Connect(function()
+			Debounce = false
+			t20.OptionHolder.Instance.Visible = t19.IsOpen
+			task.wait(0.2)
+			t20.OptionHolder.Instance.Parent = not t19.IsOpen and index3.UnusedHolder.Instance or index3.Holder.Instance
+		end)
 	end
 	local function f27()
 		local b15
 		if t19.Multi then
-			b15 = type(t19.Value) == "table" and #t19.Value > 0
+			b15 = #t19.Value > 0
 		else
 			b15 = t19.Value ~= nil and t19.Value ~= ""
 		end
@@ -3920,17 +4121,18 @@ index3.Sections.Dropdown = function(arg, arg2)
 	end
 	t19.Set = function(arg3, value)
 		if t19.Multi then
-			if type(value) ~= "table" then
+			local v78 = "table"
+			if type(value) ~= v78 then
 				return
 			end
-			t19.Value = value
-			index3.Flags[t19.Flag] = value
-			for _, v79 in t19.Options do
-				local sel = table.find(value, v79.Name) ~= nil
-				v79.Selected = sel
-				v79:Toggle(sel and "Active" or "Inactive")
+			t19.Value = table.clone(value)
+			index3.Flags[t19.Flag] = t19.Value
+			for _, opt in t19.Options do
+				local selected = table.find(t19.Value, opt.Name) ~= nil
+				opt.Selected = selected
+				opt:Toggle(selected and "Active" or "Inactive")
 			end
-			t20.Value.Instance.Text = #value > 0 and table.concat(value, ", ") or "-"
+			t20.Value.Instance.Text = table.concat(value, ", ")
 		else
 			if not t19.Options[value] then
 				return
@@ -3997,7 +4199,8 @@ index3.Sections.Dropdown = function(arg, arg2)
 						task.wait(0.05)
 						tween:Tween(TweenInfo.new(0.3, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { Size = UDim2.new(1, 0, 0, 0) })
 						if t21.Selected then
-							tween2:Tween(TweenInfo.new(0.3, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { BackgroundTransparency = 1 })
+							local t22 = { BackgroundTransparency = 1 }
+							tween2:Tween(TweenInfo.new(0.3, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), t22)
 						end
 					else
 						t21.IsSearching = false
@@ -4013,10 +4216,10 @@ index3.Sections.Dropdown = function(arg, arg2)
 			RefreshPosition = function(arg5, arg6)
 				if arg6 then
 					if t21.Selected then
-						tween2:Tween(TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Position = UDim2.new(0, 0, 0.5, 0) })
-						tween3:Tween(TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Position = UDim2.new(0, 15, 0.5, 0) })
+						tween2:Tween(TweenInfo.new(1, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Position = UDim2.new(0, 0, 0.5, 0) })
+						tween3:Tween(TweenInfo.new(1, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Position = UDim2.new(0, 15, 0.5, 0) })
 					else
-						tween3:Tween(TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Position = UDim2.new(0, 0, 0.5, 0) })
+						tween3:Tween(TweenInfo.new(1, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Position = UDim2.new(0, 0, 0.5, 0) })
 					end
 				elseif t21.Selected then
 					tween2.Instance.Position = UDim2.new(0, 30, 0.5, 0)
@@ -4036,7 +4239,7 @@ index3.Sections.Dropdown = function(arg, arg2)
 					end
 					t21:Toggle(v78 and "Inactive" or "Active")
 					index3.Flags[t19.Flag] = t19.Value
-					t20.Value.Instance.Text = #t19.Value > 0 and table.concat(t19.Value, ", ") or "-"
+					t20.Value.Instance.Text = #t19.Value > 0 and table.concat(t19.Value, ", ") or "..."
 				elseif t21.Selected then
 					t19.Value = t21.Name
 					index3.Flags[t19.Flag] = t21.Name
@@ -4054,7 +4257,7 @@ index3.Sections.Dropdown = function(arg, arg2)
 					index3.Flags[t19.Flag] = nil
 					t21.Selected = false
 					t21:Toggle("Inactive")
-					t20.Value.Instance.Text = "-"
+					t20.Value.Instance.Text = "..."
 				end
 				f27()
 				if t19.Callback then
@@ -4067,17 +4270,18 @@ index3.Sections.Dropdown = function(arg, arg2)
 		end)
 		t19.Options[t21.Name] = t21
 		t19.OptionsWithIndexes[#t19.OptionsWithIndexes + 1] = t21
-		t21:RefreshPosition(t19.IsOpen)
+		t21:RefreshPosition(false)
 		return t21
 	end
 	t19.Remove = function(arg3, arg4)
-		if t19.Options[arg4] then
-			t19.Options[arg4].Button:Clean()
+		local opt = t19.Options[arg4]
+		if opt then
+			opt.Button:Clean()
 			t19.Options[arg4] = nil
-			for idx, opt in t19.OptionsWithIndexes do
-				if opt.Name == arg4 then
+			if t19.OptionsWithIndexes then
+				local idx = table.find(t19.OptionsWithIndexes, opt)
+				if idx then
 					table.remove(t19.OptionsWithIndexes, idx)
-					break
 				end
 			end
 		end
@@ -4086,8 +4290,7 @@ index3.Sections.Dropdown = function(arg, arg2)
 		for _, v78 in t19.Options do
 			t19:Remove(v78.Name)
 		end
-		t19.Items = arg4 or {}
-		for _, v78 in t19.Items do
+		for _, v78 in arg4 do
 			t19:Add(v78)
 		end
 	end
@@ -4097,7 +4300,7 @@ index3.Sections.Dropdown = function(arg, arg2)
 	index3:Connect(UserInputService.InputBegan, function(arg3)
 		if arg3.UserInputType == Enum.UserInputType.MouseButton1 or arg3.UserInputType == Enum.UserInputType.Touch then
 			if t19.IsOpen then
-				if index3:IsMouseOverFrame(t20.OptionHolder) or index3:IsMouseOverFrame(t20.RealDropdown) then
+				if index3:IsMouseOverFrame(t20.OptionHolder) then
 					return
 				end
 				t19:SetOpen(false)
@@ -4126,7 +4329,8 @@ index3.Sections.Dropdown = function(arg, arg2)
 				for _, v78 in t19.Options do
 					local text = t20.Search.Instance.Text
 					if text ~= "" then
-						if string.find(string.lower(v78.Name), index3:EscapePattern(string.lower(text))) then
+						local escapePattern = index3.EscapePattern
+						if string.find(string.lower(v78.Name), escapePattern(index3, string.lower(text))) then
 							v78.Button.Instance.Visible = true
 							v78:Search(false)
 						else
@@ -4176,19 +4380,13 @@ index3.Sections.Label = function(arg, arg2)
 			t19.Text:Tween(TweenInfo.new(1, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Position = UDim2.new(0, 0, 0, 0) })
 			if t19.SubElements then
 				t19.SubElements:Tween(TweenInfo.new(1, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Position = UDim2.new(0, 0, 0, 30) })
-				local palette = t19.Label.Instance:FindFirstChild("nig")
-				if palette then
-					index4:Create(palette, TweenInfo.new(1, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Position = UDim2.new(1, -16, 1, -6) }, true)
-				end
+				index4:Create(t19.Label.Instance:FindFirstChild("nig"), TweenInfo.new(1, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Position = UDim2.new(1, -16, 1, -6) }, true)
 			end
 		else
 			t19.Text.Instance.Position = UDim2.new(0, 26, 0, 0)
 			if t19.SubElements then
 				t19.SubElements:Tween(TweenInfo.new(1, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Position = UDim2.new(0, 30, 0, 30) })
-				local palette = t19.Label.Instance:FindFirstChild("nig")
-				if palette then
-					index4:Create(palette, TweenInfo.new(1, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Position = UDim2.new(1, 26, 1, -6) }, true)
-				end
+				index4:Create(t19.Label.Instance:FindFirstChild("nig"), TweenInfo.new(1, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Position = UDim2.new(1, 26, 1, -6) }, true)
 			end
 		end
 	end
@@ -4254,8 +4452,9 @@ index3.Sections.Keybind = function(arg, arg2)
 	index5:Create("UICorner", { Parent = t20.AccentBar.Instance, CornerRadius = UDim.new(1, 0) })
 	t20.AccentBarGradient = index5:Create("UIGradient", { Parent = t20.AccentBar.Instance, Enabled = false, Rotation = 90 })
 	t20.AccentBarGradient:AddToTheme({ Color = function()
+		local v78 = 1
 		local accentGradient = index3.Theme.AccentGradient
-		return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(1, accentGradient) })
+		return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(v78, accentGradient) })
 	end })
 	t20.Text = index5:Create("TextLabel", {
 		Parent = t20.Label.Instance, FontFace = index3.Font, TextColor3 = Color3.fromRGB(240, 240, 240),
@@ -4331,7 +4530,7 @@ index3.Sections.Keybind = function(arg, arg2)
 	end
 	local function f27()
 		if v78 then
-			v78:Set(t19.Name, t19.Value)
+			v78:Set(t18.Name, t19.Value)
 			v78:SetStatus(t19.Toggled)
 		end
 		if t19.Toggled then
@@ -4442,7 +4641,7 @@ index3.Sections.Keybind = function(arg, arg2)
 			if t19.Method then
 				t19.ModeSelected = t19.Method
 				t19:SetMode(t19.Method)
-			elseif arg4.Mode then
+			elseif table.find({ "Toggle", "Hold", "Always" }, arg4.Mode) then
 				t19.ModeSelected = arg4.Mode
 				t19:SetMode(arg4.Mode)
 			else
@@ -4450,6 +4649,9 @@ index3.Sections.Keybind = function(arg, arg2)
 				t19:SetMode("Toggle")
 			end
 			local v79 = keyNames[t19.Key] or string.gsub(tostring(key), "Enum.", "") or key
+			if v79 then
+				string.gsub(string.gsub(v79, "KeyCode.", ""), "UserInputType.", "")
+			end
 			local v80 = string.gsub(string.gsub(v79, "KeyCode.", ""), "UserInputType.", "")
 			t19.Value = v80
 			t20.KeyButton.Instance.Text = v80
@@ -4492,29 +4694,51 @@ index3.Sections.Keybind = function(arg, arg2)
 			connection = nil
 		end)
 	end)
-	index3:Connect(UserInputService.InputBegan, function(arg3, gameProcessed)
-		if gameProcessed or t19.Picking or t19.Value == "None" then
+	index3:Connect(UserInputService.InputBegan, function(arg3)
+		if t19.Value == "None" or t19.Picking or UserInputService:GetFocusedTextBox() then
 			return
 		end
 		local key = t19.Key
-		if tostring(arg3.KeyCode) == key or tostring(arg3.UserInputType) == key then
+		if tostring(arg3.KeyCode) == key then
 			if t19.ModeSelected == "Toggle" then
 				t19:Press()
-			elseif t19.ModeSelected == "Hold" or t19.ModeSelected == "Always" then
+			elseif t19.ModeSelected == "Hold" then
 				t19:Press(true)
+			elseif t19.ModeSelected == "Always" then
+				t19:Press(true)
+			end
+		else
+			local key2 = t19.Key
+			if tostring(arg3.UserInputType) == key2 then
+				if t19.ModeSelected == "Toggle" then
+					t19:Press()
+				elseif t19.ModeSelected == "Hold" then
+					t19:Press(true)
+				elseif t19.ModeSelected == "Always" then
+					t19:Press(true)
+				end
 			end
 		end
 	end)
 	index3:Connect(UserInputService.InputEnded, function(arg3)
-		if t19.Picking or t19.Value == "None" then
+		if t19.Value == "None" then
 			return
 		end
 		local key = t19.Key
-		if tostring(arg3.KeyCode) == key or tostring(arg3.UserInputType) == key then
+		if tostring(arg3.KeyCode) == key then
 			if t19.ModeSelected == "Hold" then
 				t19:Press(false)
 			elseif t19.ModeSelected == "Always" then
 				t19:Press(true)
+			end
+		else
+			local key2 = t19.Key
+			if tostring(arg3.UserInputType) == key2 then
+				if t19.ModeSelected == "Hold" then
+					t19:Press(false)
+				elseif t19.ModeSelected == "Always" then
+					t19:Press(true)
+				end
 			end
 		end
 	end)
@@ -4578,7 +4802,7 @@ index3.Sections.Textbox = function(arg, arg2)
 		local accentGradient = index3.Theme.AccentGradient
 		return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(1, accentGradient) })
 	end })
-	t20.Input = index5:Create("TextBox", {
+	t20.Input =index5:Create("TextBox", {
 		Parent = t20.Textbox.Instance, FontFace = index3.Font, TextColor3 = Color3.fromRGB(240, 240, 240), Text = "", ZIndex = 3,
 		Size = UDim2.new(1, -24, 1, 0), Position = UDim2.new(0, 14, 0, 0), BackgroundTransparency = 1,
 		ClearTextOnFocus = t19.ClearTextOnFocus, PlaceholderColor3 = Color3.fromRGB(140, 140, 140),
@@ -4604,7 +4828,8 @@ index3.Sections.Textbox = function(arg, arg2)
 		if t19.Numeric then
 			local b15 = not tonumber(value)
 			if b15 then
-				b15 = string.len(tostring(value)) > 0
+				local v78 = 0
+				b15 = string.len(tostring(value)) > v78
 			end
 			if b15 then
 				value = t19.Value
@@ -4635,7 +4860,7 @@ index3.Sections.Textbox = function(arg, arg2)
 			t19:Set(t20.Input.Instance.Text)
 		end)
 	end
-	if t19.Default and t19.Default ~= "" then
+	if t19.Default then
 		t19:Set(t19.Default)
 	end
 	index3.SetFlags[t19.Flag] = function(arg3)
@@ -4654,7 +4879,7 @@ index3.Sections.Listbox = function(arg, arg2)
 	t19.Callback = t18.Callback or t18.callback or function() end
 	t19.Size = t18.Size or t18.size or 125
 	t19.Multi = t18.Multi or t18.multi or false
-	t19.Value = t19.Multi and {} or nil
+	t19.Value = {}
 	t19.Options = {}
 	t19.IsOpen = false
 	local t20 = {
@@ -4721,15 +4946,16 @@ index3.Sections.Listbox = function(arg, arg2)
 	end
 	t19.Set = function(arg3, value)
 		if t19.Multi then
-			if type(value) ~= "table" then
+			local v78 = "table"
+			if type(value) ~= v78 then
 				return
 			end
-			t19.Value = value
-			index3.Flags[t19.Flag] = value
-			for _, v79 in t19.Options do
-				local sel = table.find(value, v79.Name) ~= nil
-				v79.Selected = sel
-				v79:Toggle(sel and "Active" or "Inactive")
+			t19.Value = table.clone(value)
+			index3.Flags[t19.Flag] = t19.Value
+			for _, opt in t19.Options do
+				local selected = table.find(t19.Value, opt.Name) ~= nil
+				opt.Selected = selected
+				opt:Toggle(selected and "Active" or "Inactive")
 			end
 		else
 			if not t19.Options[value] then
@@ -4791,7 +5017,8 @@ index3.Sections.Listbox = function(arg, arg2)
 				index3:Thread(function()
 					if arg6 then
 						t21.IsSearching = true
-						tween3:Tween(TweenInfo.new(0.5, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { TextTransparency = 1 })
+						local t22 = { TextTransparency = 1 }
+						tween3:Tween(TweenInfo.new(0.5, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), t22)
 						task.wait(0.08)
 						tween:Tween(TweenInfo.new(0.5, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { Size = UDim2.new(1, 0, 0, 0) })
 						if t21.Selected then
@@ -4848,17 +5075,23 @@ index3.Sections.Listbox = function(arg, arg2)
 		return t21
 	end
 	t19.Remove = function(arg3, arg4)
-		if t19.Options[arg4] then
-			t19.Options[arg4].Button:Clean()
+		local opt = t19.Options[arg4]
+		if opt then
+			opt.Button:Clean()
 			t19.Options[arg4] = nil
+			if t19.OptionsWithIndexes then
+				local idx = table.find(t19.OptionsWithIndexes, opt)
+				if idx then
+					table.remove(t19.OptionsWithIndexes, idx)
+				end
+			end
 		end
 	end
 	t19.Refresh = function(arg3, arg4)
 		for _, v78 in t19.Options do
 			t19:Remove(v78.Name)
 		end
-		t19.Items = arg4 or {}
-		for _, v78 in t19.Items do
+		for _, v78 in arg4 do
 			t19:Add(v78)
 		end
 	end
@@ -4867,7 +5100,8 @@ index3.Sections.Listbox = function(arg, arg2)
 			for _, v78 in t19.Options do
 				local text = t20.Search.Instance.Text
 				if text ~= "" then
-					if string.find(string.lower(v78.Name), index3:EscapePattern(string.lower(text))) then
+					local escapePattern = index3.EscapePattern
+					if string.find(string.lower(v78.Name), escapePattern(index3, string.lower(text))) then
 						v78.Button.Instance.Visible = true
 						v78:Search(false)
 					else
@@ -4906,7 +5140,7 @@ index3.Sections.DropdownEx = function(arg, arg2)
 	t19.Multi = t18.Multi or t18.multi or false
 	t19.Searchable = t18.Searchable ~= false
 	t19.DefaultIcon = t18.DefaultIcon or t18.defaulticon or "123944728972740"
-	t19.Value = t19.Multi and {} or nil
+	t19.Value = t18.Multi and {} or nil
 	t19.Options = {}
 	t19.OptionsWithIndexes = {}
 	t19.IsOpen = false
@@ -4947,13 +5181,16 @@ index3.Sections.DropdownEx = function(arg, arg2)
 		AnchorPoint = Vector2.new(1, 0.5), Image = "rbxassetid://123317177279443", BackgroundTransparency = 1,
 		Position = UDim2.new(1, -5, 0.5, 0), ZIndex = 2,
 	})
+	local v78 = 255
+	local v79 = 255
 	t20.Gradient = index5:Create("UIGradient", {
 		Parent = t20.ArrowIcon.Instance, Enabled = false,
-		Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(131, 131, 131)), ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 255, 255)) }),
+		Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(131, 131, 131)), ColorSequenceKeypoint.new(1, Color3.fromRGB(v78, 255, v79)) }),
 	})
 	t20.Gradient:AddToTheme({ Color = function()
+		local v80 = 1
 		local accentGradient = index3.Theme.AccentGradient
-		return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(1, accentGradient) })
+		return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(v80, accentGradient) })
 	end })
 	t20.OptionHolder = index5:Create("TextButton", {
 		Parent = index3.UnusedHolder.Instance, Text = "", AutoButtonColor = false, Visible = false, Position = UDim2.new(0, 897, 0, 101),
@@ -4994,6 +5231,8 @@ index3.Sections.DropdownEx = function(arg, arg2)
 		Size = UDim2.new(1, 0, 0, 30), Position = UDim2.new(0, 0, 0.5, 0), BackgroundTransparency = 1, TextSize = 13, Visible = false,
 		ZIndex = 6,
 	})
+	t20.Text.Instance.Position = UDim2.new(0, 30, 0.5, 0)
+	t20.RealDropdown.Instance.Position = UDim2.new(1, 26, 0, 0)
 	t19.Get = function()
 		return t19.Value
 	end
@@ -5031,9 +5270,14 @@ index3.Sections.DropdownEx = function(arg, arg2)
 				v81.Container.Instance.Visible = true
 				b15 = true
 			else
-				local visible = string.find(string.lower(v81.Name), index3:EscapePattern(v80)) ~= nil
-				if not visible and v81.Description then
-					visible = string.find(string.lower(v81.Description), index3:EscapePattern(v80)) ~= nil
+				local escapePattern = index3.EscapePattern
+				local visible = string.find(string.lower(v81.Name), escapePattern(index3, v80)) ~= nil
+				if not visible then
+					visible = v81.Description
+					if visible then
+						local escapePattern2 = index3.EscapePattern
+						visible = string.find(string.lower(v81.Description), escapePattern2(index3, v80)) ~= nil
+					end
 				end
 				v81.Container.Instance.Visible = visible
 				if visible then
@@ -5043,21 +5287,21 @@ index3.Sections.DropdownEx = function(arg, arg2)
 		end
 		t20.EmptyText.Instance.Visible = not b15
 	end
+	local Debounce = false
 	local connection = nil
-	local debounce = false
 	t19.SetOpen = function(arg3, isOpen)
-		if debounce then
+		if Debounce then
 			return
 		end
 		t19.IsOpen = isOpen
-		debounce = true
+		Debounce = true
 		if t19.IsOpen then
 			t20.OptionHolder.Instance.Visible = true
 			t20.OptionHolder.Instance.Parent = index3.Holder.Instance
 			t20.ArrowIcon:Tween(nil, { Rotation = 180, ImageColor3 = Color3.fromRGB(255, 255, 255) })
 			t20.Gradient.Instance.Enabled = true
 			connection = RunService.RenderStepped:Connect(function()
-				t20.OptionHolder.Instance.Position = UDim2.new(0, t20.RealDropdown.Instance.AbsolutePosition.X - 280 + t20.RealDropdown.Instance.AbsoluteSize.X, 0, t20.RealDropdown.Instance.AbsolutePosition.Y + t20.RealDropdown.Instance.AbsoluteSize.Y + 5)
+				t20.OptionHolder.Instance.Position = UDim2.new(0, t20.RealDropdown.Instance.AbsolutePosition.X - 280 - t20.RealDropdown.Instance.AbsoluteSize.X, 0, t20.RealDropdown.Instance.AbsolutePosition.Y + t20.RealDropdown.Instance.AbsoluteSize.Y + 5)
 			end)
 			for _, v80 in index3.OpenFrames do
 				if v80 ~= t19 and not t19.Section.IsSettings then
@@ -5090,7 +5334,8 @@ index3.Sections.DropdownEx = function(arg, arg2)
 				if not v81.ClassName:find("UI") then
 					v81.ZIndex = t19.IsOpen and t19.Section.IsSettings and 9 or t19.IsOpen and 6 or 1
 				end
-				if type(property) == "table" then
+				local v82 = "table"
+				if type(property) == v82 then
 					for _, v83 in property do
 						v80 = index4:FadeItem(v81, v83, isOpen, index3.FadeSpeed)
 					end
@@ -5101,13 +5346,13 @@ index3.Sections.DropdownEx = function(arg, arg2)
 		end
 		if v80 then
 			v80.Tween.Completed:Connect(function()
-				debounce = false
+				Debounce = false
 				t20.OptionHolder.Instance.Visible = t19.IsOpen
 				task.wait(0.2)
 				t20.OptionHolder.Instance.Parent = not t19.IsOpen and index3.UnusedHolder.Instance or index3.Holder.Instance
 			end)
 		else
-			debounce = false
+			Debounce = false
 		end
 	end
 	t19.UpdateValueText = function()
@@ -5116,9 +5361,9 @@ index3.Sections.DropdownEx = function(arg, arg2)
 			for _, v80 in t19.Value do
 				table.insert(t21, v80)
 			end
-			t20.Value.Instance.Text = #t21 > 0 and table.concat(t21, ", ") or "-"
+			t20.Value.Instance.Text = #t21 > 0 and table.concat(t21, ", ") or "..."
 		else
-			t20.Value.Instance.Text = t19.Value or "-"
+			t20.Value.Instance.Text = t19.Value or "..."
 		end
 	end
 	t19.Set = function(arg3, value)
@@ -5161,8 +5406,13 @@ index3.Sections.DropdownEx = function(arg, arg2)
 		if type(arg4) == "table" then
 			local name = arg4.Name or arg4.name
 			description = arg4.Description or arg4.description
-			icon = arg4.Icon or arg4.icon
-			arg4 = name
+			icon = arg4.Icon
+			if icon then
+				arg4 = name
+			else
+				icon = arg4.icon
+				arg4 = name
+			end
 		end
 		if not arg4 or t19.Options[arg4] then
 			return
@@ -5208,7 +5458,6 @@ index3.Sections.DropdownEx = function(arg, arg2)
 		local tween7 = nil
 		local tween8 = nil
 		local tween9 = nil
-		local t21
 		if b15 then
 			tween7 = index5:Create("ImageButton", {
 				Parent = tween2.Instance, ImageColor3 = Color3.fromRGB(141, 141, 150), Size = UDim2.new(0, 16, 0, 16),
@@ -5241,11 +5490,12 @@ index3.Sections.DropdownEx = function(arg, arg2)
 				tween7:Tween(nil, { ImageColor3 = index3.Theme.Accent })
 			end)
 			tween7:OnHoverLeave(function()
-				if not t21 or not t21.IsDescriptionOpen then
+				if not OptionData or not OptionData.IsDescriptionOpen then
 					tween7:Tween(nil, { ImageColor3 = Color3.fromRGB(141, 141, 150) })
 				end
 			end)
 		end
+		local t21
 		t21 = {
 			Container = tween, Button = tween2, Name = arg4, Description = description, HasDescription = b15, Icon = tween4, Text = tween6,
 			SelectIndicator = tween5, InfoButton = tween7, DescriptionFrame = tween8, DescriptionText = tween9, Selected = false,
@@ -5356,8 +5606,7 @@ index3.Sections.DropdownEx = function(arg, arg2)
 		for _, v80 in t19.Options do
 			t19:Remove(v80.Name)
 		end
-		t19.Items = arg4 or {}
-		for _, v80 in t19.Items do
+		for _, v80 in arg4 do
 			t19:Add(v80)
 		end
 	end
@@ -5373,7 +5622,7 @@ index3.Sections.DropdownEx = function(arg, arg2)
 	index3:Connect(UserInputService.InputBegan, function(arg3)
 		if arg3.UserInputType == Enum.UserInputType.MouseButton1 or arg3.UserInputType == Enum.UserInputType.Touch then
 			if t19.IsOpen then
-				if index3:IsMouseOverFrame(t20.OptionHolder) or index3:IsMouseOverFrame(t20.RealDropdown) then
+				if index3:IsMouseOverFrame(t20.OptionHolder) then
 					return
 				end
 				t19:SetOpen(false)
@@ -5503,7 +5752,9 @@ index3.Sections.Priority = function(arg, arg2)
 			if t19.SearchQuery ~= "" then
 				v78.Text.Instance.RichText = true
 				v78.Text.Instance.Text = t19:HighlightText(v78.Name, t19.SearchQuery)
-				if string.find(string.lower(v78.Name), index3:EscapePattern(string.lower(t19.SearchQuery))) ~= nil then
+				local escapePattern = index3.EscapePattern
+				local searchQuery = t19.SearchQuery
+				if string.find(string.lower(v78.Name), escapePattern(index3, string.lower(searchQuery))) ~= nil then
 					v78.Button:Tween(nil, { BackgroundTransparency = 0 })
 					v78.DragHandle:Tween(nil, { ImageColor3 = index3.Theme.Accent })
 				else
@@ -5526,7 +5777,9 @@ index3.Sections.Priority = function(arg, arg2)
 		for _, v78 in t19.Value do
 			local v79 = t19.Options[v78]
 			if v79 then
-				if string.find(string.lower(v78), index3:EscapePattern(string.lower(t19.SearchQuery))) then
+				local escapePattern = index3.EscapePattern
+				local searchQuery = t19.SearchQuery
+				if string.find(string.lower(v78), escapePattern(index3, string.lower(searchQuery))) then
 					t20.Holder:Tween(TweenInfo.new(0.4, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { CanvasPosition = Vector2.new(0, math.max(0, n32 - 10)) })
 					break
 				else
@@ -5569,7 +5822,8 @@ index3.Sections.Priority = function(arg, arg2)
 			if t20.Search then
 				t20.Search:Tween(TweenInfo.new(0.2, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 0, TextTransparency = 0 })
 				if t20.SearchIcon then
-					t20.SearchIcon:Tween(TweenInfo.new(0.2, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { ImageTransparency = 0 })
+					local t21 = { ImageTransparency = 0 }
+					t20.SearchIcon:Tween(TweenInfo.new(0.2, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), t21)
 				end
 			end
 		end
@@ -5620,8 +5874,13 @@ index3.Sections.Priority = function(arg, arg2)
 	t19.Add = function(arg3, arg4, arg5)
 		if type(arg4) == "table" then
 			local name = arg4.Name or arg4.name
-			arg5 = arg4.Description or arg4.description or arg4.Desc or arg4.desc
-			arg4 = name
+			arg5 = arg4.Description or arg4.description or arg4.Desc
+			if arg5 then
+				arg4 = name
+			else
+				arg5 = arg4.desc
+				arg4 = name
+			end
 		end
 		if t19.Options[arg4] then
 			return
@@ -5675,12 +5934,16 @@ index3.Sections.Priority = function(arg, arg2)
 				Parent = tween7.Instance, Size = UDim2.new(0, 2, 1, -8), Position = UDim2.new(0, 4, 0, 4), ZIndex = 4,
 			})
 			index5:Create("UICorner", { Parent = tween9.Instance, CornerRadius = UDim.new(1, 0) })
-			index5:Create("UIGradient", {
+			local v78 = index5
+			local create = v78.Create
+			local v79 = 1
+			create(v78, "UIGradient", {
 				Parent = tween9.Instance, Name = "\0", Rotation = 90,
-				Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)), ColorSequenceKeypoint.new(1, Color3.fromRGB(143, 143, 143)) }),
+				Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)), ColorSequenceKeypoint.new(v79, Color3.fromRGB(143, 143, 143)) }),
 			}):AddToTheme({ Color = function()
+				local v80 = 1
 				local accentGradient = index3.Theme.AccentGradient
-				return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(1, accentGradient) })
+				return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(v80, accentGradient) })
 			end })
 			tween8 = index5:Create("TextLabel", {
 				Parent = tween7.Instance, FontFace = index3.Font, TextColor3 = Color3.fromRGB(200, 200, 200), TextTransparency = 0.2,
@@ -5800,8 +6063,7 @@ index3.Sections.Priority = function(arg, arg2)
 		for _, v78 in t19.Options do
 			t19:Remove(v78.Name)
 		end
-		t19.Items = arg4 or {}
-		for _, v78 in t19.Items do
+		for _, v78 in arg4 do
 			t19:Add(v78)
 		end
 	end
@@ -5883,16 +6145,31 @@ end
 
 index3.Sections.MapPicker = function(arg, arg2)
 	local t18 = arg2 or {}
-	local v78 = t18.Colors or t18.colors or {
-		Color3.fromRGB(255, 70, 70),
-		Color3.fromRGB(90, 225, 100),
-		Color3.fromRGB(70, 230, 230),
-		Color3.fromRGB(80, 145, 255),
-		Color3.fromRGB(245, 225, 70),
-		Color3.fromRGB(200, 95, 255),
-		Color3.fromRGB(255, 150, 60),
-		Color3.fromRGB(255, 120, 200),
-	}
+	local colors = t18.Colors or t18.colors
+	local v78
+	if colors then
+		v78 = colors
+	else
+		local t19 = {}
+		local v79 = Color3.fromRGB(255, 70, 70)
+		local v80 = Color3.fromRGB(90, 225, 100)
+		local v81 = Color3.fromRGB(70, 230, 230)
+		local v82 = Color3.fromRGB(80, 145, 255)
+		local v83 = Color3.fromRGB(245, 225, 70)
+		local v84 = Color3.fromRGB(200, 95, 255)
+		local v85 = Color3.fromRGB(255, 150, 60)
+		local v86 = 255
+		t19[1] = v79
+		t19[2] = v80
+		t19[3] = v81
+		t19[4] = v82
+		t19[5] = v83
+		t19[6] = v84
+		t19[7] = v85
+		local values = table.pack(Color3.fromRGB(v86, 120, 200))
+		table.move(values, 1, values.n, 8, t19)
+		v78 = t19
+	end
 	local function f27(arg3)
 		if typeof(arg3) == "Vector2" then
 			return arg3
@@ -5908,7 +6185,7 @@ index3.Sections.MapPicker = function(arg, arg2)
 	local function f28(arg3)
 		return math.floor(arg3 + 0.5)
 	end
-	local t19 = { Window = arg.Window, Page = arg.Page, Section = arg, Name = t18.Name or t18.name or "Map Picker" }
+	local t19 = { Window = arg.Window, Page = arg.Page, Section = arg, Name = t18.Name or t18.name or "Tower Placement" }
 	t19.Flag = t18.Flag or t18.flag or index3:NextFlag()
 	t19.ButtonText = t18.ButtonText or t18.buttontext or "Set"
 	t19.Title = t18.Title or t18.title or "Hologram"
@@ -5976,7 +6253,8 @@ index3.Sections.MapPicker = function(arg, arg2)
 			end
 			break
 		end
-		return math.clamp(n, 0, 1), math.clamp(n32, 0, 1)
+		local v80 = 1
+		return math.clamp(n, 0, 1), math.clamp(n32, 0, v80)
 	end
 	t19.SetCorners = function(arg3, arg4)
 		if type(arg4) ~= "table" then
@@ -5995,7 +6273,7 @@ index3.Sections.MapPicker = function(arg, arg2)
 		local n = arg7 - arg4
 		local n32 = arg8 - arg5
 		if math.abs(n) < 0.02 or math.abs(n32) < 0.02 then
-			return false, "Points A and B are too close"
+			return false, "จุด A กับ B ใกล้กันเกินไป (ต้องห่างกันทั้งแนวนอนและแนวตั้ง)"
 		end
 		local n33 = (v80.X - v79.X) / n
 		local n34 = (v80.Y - v79.Y) / n32
@@ -6020,9 +6298,12 @@ index3.Sections.MapPicker = function(arg, arg2)
 		ZIndex = 3, BackgroundTransparency = 0,
 	})
 	index5:Create("UICorner", { Parent = t21.AccentBar.Instance, CornerRadius = UDim.new(1, 0) })
-	index5:Create("UIGradient", {
+	local v79 = index5
+	local create = v79.Create
+	local v80 = 1
+	create(v79, "UIGradient", {
 		Parent = t21.AccentBar.Instance, Name = "\0", Rotation = 90,
-		Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)), ColorSequenceKeypoint.new(1, Color3.fromRGB(143, 143, 143)) }),
+		Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)), ColorSequenceKeypoint.new(v80, Color3.fromRGB(143, 143, 143)) }),
 	}):AddToTheme({ Color = function()
 		local accentGradient = index3.Theme.AccentGradient
 		return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(1, accentGradient) })
@@ -6046,9 +6327,12 @@ index3.Sections.MapPicker = function(arg, arg2)
 		Position = UDim2.new(0.5, 0, 0.5, 0), BackgroundTransparency = 1, ZIndex = 3,
 	})
 	index5:Create("UICorner", { Parent = t21.OpenAccent.Instance, CornerRadius = UDim.new(0, 4) })
-	index5:Create("UIGradient", {
+	local v81 = index5
+	local create2 = v81.Create
+	local v82 = 1
+	create2(v81, "UIGradient", {
 		Parent = t21.OpenAccent.Instance, Name = "\0", Rotation = -115,
-		Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)), ColorSequenceKeypoint.new(1, Color3.fromRGB(143, 143, 143)) }),
+		Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)), ColorSequenceKeypoint.new(v82, Color3.fromRGB(143, 143, 143)) }),
 	}):AddToTheme({ Color = function()
 		local accentGradient = index3.Theme.AccentGradient
 		return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(1, accentGradient) })
@@ -6090,7 +6374,7 @@ index3.Sections.MapPicker = function(arg, arg2)
 	t22.Title:AddToTheme({ TextColor3 = "Text" })
 	t22.SubTitle = index5:Create("TextLabel", {
 		Parent = t22.Panel.Instance, FontFace = index3.Font, TextColor3 = Color3.fromRGB(240, 240, 240), TextTransparency = 0.55,
-		Text = "Drag markers to desired positions", AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.new(0, 0, 0, 14),
+		Text = "ลากหมุดไปยังจุดที่ต้องการวางยูนิต", AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.new(0, 0, 0, 14),
 		Position = UDim2.new(0, 15, 0, 31), BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 62,
 		TextSize = 13,
 	})
@@ -6167,8 +6451,9 @@ index3.Sections.MapPicker = function(arg, arg2)
 			Parent = tween2.Instance, Rotation = -115,
 			Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)), ColorSequenceKeypoint.new(1, Color3.fromRGB(143, 143, 143)) }),
 		}):AddToTheme({ Color = function()
+			local v83 = 1
 			local accentGradient = index3.Theme.AccentGradient
-			return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(1, accentGradient) })
+			return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(v83, accentGradient) })
 		end })
 		local tween3 = index5:Create("TextLabel", {
 			Parent = tween.Instance, FontFace = index3.Font, TextColor3 = Color3.fromRGB(240, 240, 240), TextTransparency = 0.15,
@@ -6302,7 +6587,7 @@ index3.Sections.MapPicker = function(arg, arg2)
 		if Folder then
 			table.insert(filterDescendantsInstances, Folder)
 		end
-		if localPlayer and localPlayer.Character then
+		if localPlayer.Character then
 			table.insert(filterDescendantsInstances, localPlayer.Character)
 		end
 		raycastParams.FilterDescendantsInstances = filterDescendantsInstances
@@ -6369,12 +6654,21 @@ index3.Sections.MapPicker = function(arg, arg2)
 		UIStroke2.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 		UIStroke2.Parent = Frame2
 		local t24 = {}
-		local t25 = {
-			{ Anchor = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 0), Size = UDim2.new(0.035, 0, 0.13, 0) },
-			{ Anchor = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, 0), Size = UDim2.new(0.035, 0, 0.13, 0) },
-			{ Anchor = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0), Size = UDim2.new(0.13, 0, 0.035, 0) },
-			{ Anchor = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.new(0.13, 0, 0.035, 0) },
+		local t25 = {}
+		local t26 = {
+			Anchor = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 0), Size = UDim2.new(0.035, 0, 0.13, 0),
 		}
+		local t27 = {
+			Anchor = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, 0), Size = UDim2.new(0.035, 0, 0.13, 0),
+		}
+		local t28 = {
+			Anchor = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0), Size = UDim2.new(0.13, 0, 0.035, 0),
+		}
+		local t29 = { Anchor = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.new(0.13, 0, 0.035, 0) }
+		t25[1] = t26
+		t25[2] = t27
+		t25[3] = t28
+		t25[4] = t29
 		for _, v84 in t25 do
 			local Frame3 = Instance.new("Frame")
 			Frame3.Name = "\0"
@@ -6536,12 +6830,19 @@ index3.Sections.MapPicker = function(arg, arg2)
 			Parent = tween3.Instance, Color = arg4, Thickness = 2, Transparency = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
 		})
 		local t24 = {}
-		local t25 = {
-			{ Anchor = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 0), Size = UDim2.new(0, 2, 0, 5) },
-			{ Anchor = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, 0), Size = UDim2.new(0, 2, 0, 5) },
-			{ Anchor = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0), Size = UDim2.new(0, 5, 0, 2) },
-			{ Anchor = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.new(0, 5, 0, 2) },
+		local t25 = {}
+		local t26 = {
+			Anchor = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 0), Size = UDim2.new(0, 2, 0, 5),
 		}
+		local t27 = { Anchor = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, 0), Size = UDim2.new(0, 2, 0, 5) }
+		local t28 = { Anchor = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0), Size = UDim2.new(0, 5, 0, 2) }
+		local t29 = {
+			Anchor = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.new(0, 5, 0, 2),
+		}
+		t25[1] = t26
+		t25[2] = t27
+		t25[3] = t28
+		t25[4] = t29
 		for _, v83 in t25 do
 			local tween5 = index5:Create("Frame", {
 				Parent = tween.Instance, AnchorPoint = v83.Anchor, Position = v83.Position, Size = v83.Size, BackgroundTransparency = 0.15,
@@ -6559,10 +6860,11 @@ index3.Sections.MapPicker = function(arg, arg2)
 		local tween6 = index5:Create("UIStroke", {
 			Parent = tween5.Instance, Color = arg4, Thickness = 2, Transparency = 0, ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
 		})
+		local v83 = 1
 		index5:Create("UIGradient", {
 			Parent = tween5.Instance, Rotation = -115,
 			Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)), ColorSequenceKeypoint.new(1, Color3.fromRGB(150, 150, 150)) }),
-			Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.35), NumberSequenceKeypoint.new(1, 0) }),
+			Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.35), NumberSequenceKeypoint.new(v83, 0) }),
 		})
 		return {
 			Marker = tween, Halo = tween2, Ping = tween3, PingStroke = tween4, Ticks = t24, Ring = tween5, Stroke = tween6,
@@ -6692,6 +6994,9 @@ index3.Sections.MapPicker = function(arg, arg2)
 	t19.PingMarker = function(arg3, arg4)
 		local v85 = t19.Markers[arg4]
 		if not v85 then
+			if not b2 then
+				return
+			end
 			return
 		end
 		v85.Ping.Instance.Size = UDim2.new(1, -16, 1, -16)
@@ -6812,7 +7117,8 @@ index3.Sections.MapPicker = function(arg, arg2)
 		return t24
 	end
 	t19.Set = function(arg3, arg4)
-		if type(arg4) ~= "table" then
+		local v85 = "table"
+		if type(arg4) ~= v85 then
 			return
 		end
 		for i = 1, t19.SlotCount do
@@ -6916,7 +7222,7 @@ index3.Sections.MapPicker = function(arg, arg2)
 		t23[i] = f34(i, v85)
 		local v86 = t19.Markers[i]
 		local v87 = t19.Rows[i]
-		local n = i / t19.SlotCount * math.pi * 2
+		local n = i / t19.SlotCount * 3.1415926535897931 * 2
 		t19:SetSlotUV(i, 0.5 + math.cos(n) * 0.06, 0.5 + math.sin(n) * 0.06, true)
 		local connection = nil
 		v86.Marker:Connect("InputBegan", function(arg3)
@@ -7027,7 +7333,7 @@ index3.Sections.MapPicker = function(arg, arg2)
 			return
 		end
 		local z = arg3.Position.Z
-		if z == 0 or not mouse then
+		if z == 0 then
 			return
 		end
 		t19:ZoomAt(t19.Zoom * (z > 0 and 1.2 or 0.83333333333333337), Vector2.new(mouse.X, mouse.Y))
@@ -7046,7 +7352,14 @@ index3.Sections.MapPicker = function(arg, arg2)
 		end
 		local n = arg3.Position.X - panning.StartX
 		local n32 = arg3.Position.Y - panning.StartY
-		if not panning.Moved and (math.abs(n) > 5 or math.abs(n32) > 5) then
+		local b15 = not panning.Moved
+		local b16
+		if b15 then
+			b16 = math.abs(n) > 5 or math.abs(n32) > 5
+		else
+			b16 = b15
+		end
+		if b16 then
 			panning.Moved = true
 		end
 		if not panning.Moved then
@@ -7148,8 +7461,7 @@ index3.CreateSettingsPage = function(arg, arg2)
 	v79:Button({
 		Name = "Create",
 		Callback = function()
-			if hasFS and v80 and v80 ~= "" then
-				ensureFolders()
+			if v80 and v80 ~= "" then
 				if not isfile(index3.Folders.Configs .. "/" .. v80 .. ".json") then
 					writefile(index3.Folders.Configs .. "/" .. v80 .. ".json", index3:GetConfig())
 					index3:RefreshConfigsList(v82)
@@ -7169,7 +7481,7 @@ index3.CreateSettingsPage = function(arg, arg2)
 	v79:Button({
 		Name = "Load",
 		Callback = function()
-			if hasFS and v81 then
+			if v81 then
 				index3:LoadConfig(readfile(index3.Folders.Configs .. "/" .. v81), v81)
 			end
 		end,
@@ -7177,7 +7489,7 @@ index3.CreateSettingsPage = function(arg, arg2)
 	v79:Button({
 		Name = "Save",
 		Callback = function()
-			if hasFS and v81 then
+			if v81 then
 				writefile(index3.Folders.Configs .. "/" .. v81, index3:GetConfig(v81))
 			end
 		end,
@@ -7192,4 +7504,58 @@ index3.CreateSettingsPage = function(arg, arg2)
 	return v78
 end
 
+index3.SetFlag = function(arg, flag, value)
+	local setter = arg.SetFlags[flag]
+	if setter then
+		setter(value)
+		return true
+	end
+	return false
+end
+
+-- UiLib:Notify{Title=, Description=, Duration=, Icon=}   or   UiLib:Notify("title", "description", 3)
+index3.Notify = function(arg, a, b, c)
+	local opts
+	if type(a) == "table" then
+		opts = a
+	else
+		opts = { Title = a, Description = b, Duration = c }
+	end
+	task.spawn(index3.Notification, index3, opts)
+end
+
+index3.SetTheme = function(arg, colors)
+	for name, color in colors do
+		if typeof(color) == "Color3" then
+			arg:ChangeTheme(name, color)
+		end
+	end
+end
+
+index3.SaveConfig = function(arg, name)
+	arg:EnsureFolders()
+	name = tostring(name or "default")
+	if not name:lower():match("%.json$") then
+		name = name .. ".json"
+	end
+	writefile(arg.Folders.Configs .. "/" .. name, arg:GetConfig(name))
+	return name
+end
+
+index3.LoadConfigFile = function(arg, name)
+	name = tostring(name or "default")
+	if not name:lower():match("%.json$") then
+		name = name .. ".json"
+	end
+	local path = arg.Folders.Configs .. "/" .. name
+	if not isfile(path) then
+		return false
+	end
+	local ok = arg:LoadConfig(readfile(path), name)
+	return ok
+end
+
+index3.Destroy = index3.Unload
+
+env.UiLib = index3
 return index3
