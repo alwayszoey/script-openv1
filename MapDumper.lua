@@ -69,7 +69,21 @@ local function loadIcons()
 	return map
 end
 
-local IconMap = loadIcons()
+-- ไอคอนที่ใช้จริง (ค่าจาก Icons.lua) ฝังไว้ในสคริปต์ ไม่ต้องพึ่งเน็ตหรือการแกะไฟล์
+local IconMap = {
+	["wrench"] = "112148279212860",
+	["radar"] = "138528222906635",
+	["folder-tree"] = "85577554337861",
+	["zap"] = "130551565616516",
+	["activity"] = "94212016861936",
+	["bug"] = "83626408925438",
+	["settings"] = "80758916183665",
+}
+-- ถ้าอยากใช้ชื่ออื่นจาก Icons.lua ให้ตั้ง USE_ICON_LIBRARY = true (โหลดทับ/เพิ่มจากไฟล์)
+local USE_ICON_LIBRARY = false
+if USE_ICON_LIBRARY then
+	for name, id in pairs(loadIcons()) do IconMap[name] = id end
+end
 
 -- คืนเลข asset id (string) หรือ nil เพื่อให้ lib ใช้ไอคอนเริ่มต้น แทนที่จะเป็นรูปแตก
 local function icon(name)
@@ -382,7 +396,7 @@ end
 
 -- Tab 2: Remote Dumper and Spy.
 local remotePage = Window:Page({ Name = L("Tab2"), Icon = icon("radar"), Columns = 2 })
-local remoteSection = remotePage:Section({ Name = L("Actions"), Description = "Scanner and runtime spy", Icon = icon("zap"), Side = 1 })
+local remoteSection = remotePage:Section({ Name = L("Actions"), Description = "Scanner and runtime spy", Icon = icon("bug"), Side = 1 })
 local remoteStatusSection = remotePage:Section({ Name = L("Status"), Description = "", Icon = icon("activity"), Side = 2 })
 local setRemoteStatus = makeStatus(remoteStatusSection)
 local remoteState = { running = false }
@@ -481,7 +495,7 @@ refreshSpyCount()
 
 -- Tab 3: Dump Explorer.
 local dumpPage = Window:Page({ Name = L("Tab3"), Icon = icon("folder-tree"), Columns = 2 })
-local dumpSection = dumpPage:Section({ Name = L("Actions"), Description = "Hierarchy dump", Icon = icon("zap"), Side = 1 })
+local dumpSection = dumpPage:Section({ Name = L("Actions"), Description = "Hierarchy dump", Icon = icon("folder-tree"), Side = 1 })
 local dumpStatusSection = dumpPage:Section({ Name = L("Status"), Description = "", Icon = icon("activity"), Side = 2 })
 local setDumpStatus = makeStatus(dumpStatusSection)
 
