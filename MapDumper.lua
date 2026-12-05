@@ -6,6 +6,8 @@ local playersService = game:GetService("Players")
 -- Constants.
 local LIB_FILE = "UiLib.lua"   -- วางไฟล์ UiLib.lua ไว้ใน workspace ของ executor
 local LIB_URL = "https://raw.githubusercontent.com/alwayszoey/script-openv1/refs/heads/main/Lib/rusherx.lua" -- แก้เป็น raw URL ของ UiLib.lua ที่คุณอัปโหลดเอง
+local ICONS_URL = "https://raw.githubusercontent.com/alwayszoey/script-openv1/refs/heads/main/assets/dist/Icons.lua"
+local ICONS_CACHE = "AxionHub_IconsCache.lua"
 local LOGO_ID = "10709819149"
 local ALL_SERVICES = "[All Services - Full Dump]"
 local YIELD_EVERY = 1500   -- yield ทุก N instance กันเกมค้าง
@@ -35,6 +37,43 @@ end
 local Library = loadLibrary()
 if not Library then
 	return warn("[AxionHub] Failed to load UI library.")
+end
+
+-- Icons: ดึงชุด Lucide จาก Icons.lua (ไฟล์ bundle ใช้ loadstring ตรงๆ ไม่ได้ จึงอ่านด้วย pattern)
+local function parseIcons(body)
+	local map = {}
+	if type(body) ~= "string" then return map end
+	local cut = body:find("end function a.c()", 1, true)
+	local lucide = cut and body:sub(1, cut) or body
+	for key, id in lucide:gmatch('([%w%-_]+)"?%]?%s*=%s*"rbxassetid://(%d+)"') do
+		map[key] = id
+	end
+	return map
+end
+
+local function loadIcons()
+	if isfile and readfile and isfile(ICONS_CACHE) then
+		local okRead, cached = pcall(readfile, ICONS_CACHE)
+		local map = okRead and parseIcons(cached) or {}
+		if next(map) then return map end
+	end
+	local ok, body = pcall(function()
+		if request then
+			local res = request({ Url = ICONS_URL, Method = "GET" })
+			return res and res.Success and res.Body
+		end
+		return game:HttpGet(ICONS_URL)
+	end)
+	local map = ok and parseIcons(body) or {}
+	if next(map) and writefile then pcall(writefile, ICONS_CACHE, body) end
+	return map
+end
+
+local IconMap = loadIcons()
+
+-- คืนเลข asset id (string) หรือ nil เพื่อให้ lib ใช้ไอคอนเริ่มต้น แทนที่จะเป็นรูปแตก
+local function icon(name)
+	return IconMap[name]
 end
 
 -- Localization.
@@ -256,9 +295,9 @@ local function scanTree(parent, depth, output, decompileEnabled)
 end
 
 -- Tab 1: Script Toolkit.
-local toolPage = Window:Page({ Name = L("Tab1"), Icon = "10734975692", Columns = 2 })
-local toolSection = toolPage:Section({ Name = L("Actions"), Description = "Master dump", Side = 1 })
-local toolStatusSection = toolPage:Section({ Name = L("Status"), Description = "", Side = 2 })
+local toolPage = Window:Page({ Name = L("Tab1"), Icon = icon("wrench"), Columns = 2 })
+local toolSection = toolPage:Section({ Name = L("Actions"), Description = "Master dump", Icon = icon("zap"), Side = 1 })
+local toolStatusSection = toolPage:Section({ Name = L("Status"), Description = "", Icon = icon("activity"), Side = 2 })
 local setToolStatus = makeStatus(toolStatusSection)
 
 toolSection:Toggle({
@@ -342,9 +381,9 @@ end
 })
 
 -- Tab 2: Remote Dumper and Spy.
-local remotePage = Window:Page({ Name = L("Tab2"), Icon = "10734975692", Columns = 2 })
-local remoteSection = remotePage:Section({ Name = L("Actions"), Description = "Scanner and runtime spy", Side = 1 })
-local remoteStatusSection = remotePage:Section({ Name = L("Status"), Description = "", Side = 2 })
+local remotePage = Window:Page({ Name = L("Tab2"), Icon = icon("radar"), Columns = 2 })
+local remoteSection = remotePage:Section({ Name = L("Actions"), Description = "Scanner and runtime spy", Icon = icon("zap"), Side = 1 })
+local remoteStatusSection = remotePage:Section({ Name = L("Status"), Description = "", Icon = icon("activity"), Side = 2 })
 local setRemoteStatus = makeStatus(remoteStatusSection)
 local remoteState = { running = false }
 
@@ -441,9 +480,9 @@ remoteSection:Button({
 refreshSpyCount()
 
 -- Tab 3: Dump Explorer.
-local dumpPage = Window:Page({ Name = L("Tab3"), Icon = "10734975692", Columns = 2 })
-local dumpSection = dumpPage:Section({ Name = L("Actions"), Description = "Hierarchy dump", Side = 1 })
-local dumpStatusSection = dumpPage:Section({ Name = L("Status"), Description = "", Side = 2 })
+local dumpPage = Window:Page({ Name = L("Tab3"), Icon = icon("folder-tree"), Columns = 2 })
+local dumpSection = dumpPage:Section({ Name = L("Actions"), Description = "Hierarchy dump", Icon = icon("zap"), Side = 1 })
+local dumpStatusSection = dumpPage:Section({ Name = L("Status"), Description = "", Icon = icon("activity"), Side = 2 })
 local setDumpStatus = makeStatus(dumpStatusSection)
 
 dumpSection:Dropdown({
