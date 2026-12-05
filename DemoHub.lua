@@ -3,7 +3,7 @@
 -- Roblox Luau / Executor environment
 
 local LibraryURL =
-    "https://raw.githubusercontent.com/alwayszoey/script-openv1/refs/heads/main/Rush.lua"
+    "https://raw.githubusercontent.com/alwayszoey/script-openv1/refs/heads/main/Lib/rusherx.lua"
 
 local ok, AxionLib = pcall(function()
     return loadstring(game:HttpGet(LibraryURL))()
