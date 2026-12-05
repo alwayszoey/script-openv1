@@ -3,7 +3,7 @@ local playersService = game:GetService("Players")
 local userInputService = game:GetService("UserInputService")
 
 -- Constants.
-local LIBRARY_URL = "https://raw.githubusercontent.com/alwayszoey/script-openv1/refs/heads/main/Rush.lua"
+local LIBRARY_URL = "https://raw.githubusercontent.com/alwayszoey/script-openv1/refs/heads/main/Lib/rusherx.lua"
 local LOGO_ID = "10709819149"
 local ALL_SERVICES = "[All Services - Full Dump]"
 
