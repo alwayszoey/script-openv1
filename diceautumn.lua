@@ -29,8 +29,8 @@ local APPLE_UPGRADES = {
 	"Leaf Picker", "Apple Shower", "Rare Shine", "Mega Apples", "Apple Frenzy", "Orchard Mastery",
 }
 local REBIRTH_UPGRADES = { "Auto Picker" }
-local SCAN_BUDGET = 1500
-local MAX_INBOX = 20
+local SYNC_INTERVAL = 3
+local MAX_INBOX = 200
 local MAX_ID_LENGTH = 7
 local COLLECT_MEMORY = 120
 local MAX_COLLECT_ATTEMPTS = 2
@@ -61,28 +61,23 @@ local rebirthService = networkFolder and networkFolder:FindFirstChild("AppleRebi
 local rebirthRemote = rebirthService and rebirthService.RF:FindFirstChild("Rebirth")
 local rebirthUpgradeRemote = rebirthService and rebirthService.RF:FindFirstChild("BuyUpgrade")
 
-local appleTable = nil
-local appleScanTried = false
-
 local Orchard = {
 	enabled = { collect = false, rebirth = false, upgrade = false },
 	tokens = { collect = 0, rebirth = 0, upgrade = 0 },
 	pending = {},
 	inbox = {},
-	idMap = {},
-	idKey = nil,
+	entries = {},
 	rejects = 0,
 	needsProximity = false,
-	useEvents = true,
 	collectedAt = {},
 	samples = {},
 	connections = {},
 	labels = {},
-	stats = { collected = 0, rebirths = 0, upgradeCalls = 0, startedAt = 0 },
+	stats = { collected = 0, seen = 0, rebirths = 0, upgradeCalls = 0, startedAt = 0 },
 }
 
 local Settings = { mode = MODE_UNTIL, amount = 1, delay = 0.3, antiAfk = true, warp = true, selected = {},
-	collectDelay = 0.4, batchSize = 5, alwaysNear = false, warpApples = false, rebirthInterval = 5, rebirthMinApples = 0, rebirthUpgrades = table.clone(REBIRTH_UPGRADES),
+	collectDelay = 0.3, batchSize = 8, alwaysNear = false, warpApples = false, rebirthInterval = 5, rebirthMinApples = 0, rebirthUpgrades = table.clone(REBIRTH_UPGRADES),
 	upgradeInterval = 1, buyMax = true, upgrades = table.clone(APPLE_UPGRADES),
 }
 local uiLib = nil
@@ -650,15 +645,16 @@ end
 
 ---Queue an apple id for collection.
 ---@param id any
-local function queueId(id, instance)
+---@param entry table?
+local function queueId(id, entry)
 	id = tostring(id)
 
 	if #id > MAX_ID_LENGTH or not id:match("^%d+$") then
 		return
 	end
 
-	if instance then
-		Orchard.idMap[id] = instance
+	if entry then
+		Orchard.entries[id] = entry
 	end
 
 	if Orchard.collectedAt[id] or Orchard.pending[id] then
@@ -666,278 +662,26 @@ local function queueId(id, instance)
 	end
 
 	Orchard.pending[id] = 0
+	Orchard.stats.seen += 1
 end
 
----Walk a remote payload and queue every digit-string id inside it.
+---Queue every apple entry ({id, position, variant}) found inside a payload.
 ---@param value any
 ---@param depth number
----@param state table?
-local function scanValue(value, depth, state)
-	state = state or { budget = SCAN_BUDGET, seen = {} }
-
-	-- Budget and seen set keep huge or shared payloads from hanging the client.
-	if depth > 5 or state.budget <= 0 then
+local function queueApples(value, depth)
+	if type(value) ~= "table" or depth > 3 then
 		return
 	end
 
-	state.budget -= 1
+	local id = rawget(value, "id")
 
-	local valueType = type(value)
-
-	if valueType == "string" then
-		queueId(value)
+	if id ~= nil and rawget(value, "position") ~= nil then
+		queueId(id, value)
 		return
 	end
 
-	if valueType ~= "table" or state.seen[value] then
-		return
-	end
-
-	state.seen[value] = true
-
-	for key, child in pairs(value) do
-		if type(key) == "string" then
-			queueId(key)
-		end
-
-		scanValue(child, depth + 1, state)
-	end
-end
-
----Read an id value from an apple model using a source key ("attr:Name" or "child:Name").
----@param instance Instance
----@param key string
----@return any
-local function readIdValue(instance, key)
-	local kind, name = key:match("^(%a+):(.+)$")
-
-	if kind == "attr" then
-		return instance:GetAttribute(name)
-	end
-
-	local child = instance:FindFirstChild(name)
-	return child and child:IsA("ValueBase") and child.Value or nil
-end
-
----Queue the id of an apple instance in the workspace.
----@param instance Instance
-local function scanInstance(instance)
-	if Orchard.idKey then
-		local value = readIdValue(instance, Orchard.idKey)
-
-		if value ~= nil then
-			queueId(value, instance)
-		end
-
-		return
-	end
-
-	if instance.Name:match("^%d+$") then
-		return queueId(instance.Name, instance)
-	end
-
-	for name, value in pairs(instance:GetAttributes()) do
-		if tostring(name):lower():find("id") and tostring(value):match("^%d+$") then
-			return queueId(value, instance)
-		end
-	end
-end
-
----Scan every apple model currently in the workspace folder.
-local function scanApplesFolder()
-	local folder = workspace:FindFirstChild("AutumnApples")
-
-	if not folder then
-		return
-	end
-
-	for _, child in ipairs(folder:GetChildren()) do
-		if child:IsA("Model") then
-			scanInstance(child)
-		end
-	end
-end
-
----Find the attribute or value object that holds a unique numeric id on every apple.
----@return string?
-local function discoverIdKey()
-	local folder = workspace:FindFirstChild("AutumnApples")
-
-	if not folder then
-		return nil
-	end
-
-	local seen, total = {}, 0
-
-	local function record(key, value)
-		local text = tostring(value)
-
-		if #text > MAX_ID_LENGTH or not text:match("^%d+$") then
-			return
-		end
-
-		local entry = seen[key] or { values = {}, count = 0, distinct = 0 }
-		seen[key] = entry
-		entry.count += 1
-
-		if not entry.values[text] then
-			entry.values[text] = true
-			entry.distinct += 1
-		end
-	end
-
-	for _, child in ipairs(folder:GetChildren()) do
-		if not child:IsA("Model") then
-			continue
-		end
-
-		total += 1
-
-		if total > 60 then
-			break
-		end
-
-		for name, value in pairs(child:GetAttributes()) do
-			record("attr:" .. name, value)
-		end
-
-		for _, valueObject in ipairs(child:GetChildren()) do
-			if valueObject:IsA("ValueBase") then
-				record("child:" .. valueObject.Name, valueObject.Value)
-			end
-		end
-	end
-
-	local best, bestCount = nil, 0
-
-	for key, entry in pairs(seen) do
-		-- A real id is on most apples and never repeats.
-		if entry.count >= math.max(total * 0.5, 1) and entry.distinct == entry.count and entry.count > bestCount then
-			best, bestCount = key, entry.count
-		end
-	end
-
-	return best
-end
-
----Resolve the apple instance held by a tracking table value.
----@param value any
----@return Instance?
-local function resolveInstance(value)
-	if typeof(value) == "Instance" then
-		return value
-	end
-
-	if type(value) ~= "table" then
-		return nil
-	end
-
-	local success, found = pcall(function()
-		for _, inner in next, value do
-			if typeof(inner) == "Instance" then
-				return inner
-			end
-		end
-	end)
-
-	return success and found or nil
-end
-
----Check if a key of a tracking table looks like an apple id.
----@param key any
----@param container table
----@return boolean
-local function isIdKey(key, container)
-	if type(key) == "string" then
-		return #key <= MAX_ID_LENGTH and key:match("^%d+$") ~= nil
-	end
-
-	-- Array indexes are not ids, sparse numeric keys are.
-	return type(key) == "number" and key % 1 == 0 and key > #container
-end
-
----Find the live table the game uses to track apples (id to model).
----@return table?, number
-local function findAppleTable()
-	local applesFolder = workspace:FindFirstChild("AutumnApples")
-	if not applesFolder then
-		return nil, 0
-	end
-
-	local best, bestMatches = nil, 0
-
-	for _, candidate in ipairs(getgc(true)) do
-		if type(candidate) ~= "table" or candidate == Orchard or candidate == Settings then
-			continue
-		end
-
-		local matches, visited = 0, 0
-
-		pcall(function()
-			for key, value in next, candidate do
-				visited += 1
-
-				if visited > 3000 then
-					break
-				end
-
-				if isIdKey(key, candidate) then
-					local instance = resolveInstance(value)
-
-					if instance and instance:IsDescendantOf(applesFolder) then
-						matches += 1
-					end
-				end
-			end
-		end)
-
-		if matches > bestMatches then
-			best, bestMatches = candidate, matches
-		end
-	end
-
-	return best, bestMatches
-end
-
----Queue every live apple id from the tracking table.
-local function pullAppleTable()
-	if not appleTable then
-		return
-	end
-
-	local applesFolder = workspace:FindFirstChild("AutumnApples")
-
-	pcall(function()
-		for key, value in next, appleTable do
-			if not isIdKey(key, appleTable) then
-				continue
-			end
-
-			-- Skip stale entries whose apple model is gone.
-			local instance = resolveInstance(value)
-			if instance and applesFolder and not instance:IsDescendantOf(applesFolder) then
-				continue
-			end
-
-			queueId(key, instance)
-		end
-	end)
-end
-
----Run the one-time GC scan for the apple tracking table.
-local function scanForAppleTable()
-	appleScanTried = true
-	setStatus("Scanning GC for the apple table...")
-
-	local found, matches = findAppleTable()
-	appleTable = found
-
-	if found then
-		Orchard.useEvents = false
-		setStatus("Apple table found (" .. matches .. " apples).")
-		sampleLog("Apple table", found)
-	else
-		setStatus("Apple table not found.")
+	for _, child in pairs(value) do
+		queueApples(child, depth + 1)
 	end
 end
 
@@ -964,10 +708,9 @@ local function refreshOrchard()
 	labels.collect:SetText(string.format("Collected: %d | Pending: %d", Orchard.stats.collected, countPending()))
 	labels.rebirth:SetText(string.format("Rebirths: %d | Upgrade calls: %d", Orchard.stats.rebirths, Orchard.stats.upgradeCalls))
 
-	local source = Orchard.idKey and ("attribute " .. Orchard.idKey) or (appleTable and "game table") or "events (unverified)"
 	local waiting = Orchard.enabled.collect and Orchard.stats.collected == 0 and os.clock() - Orchard.stats.startedAt > 10
 
-	labels.hint:SetText((waiting and "No apples collected yet. " or "") .. "IDs: " .. source .. (Orchard.needsProximity and " | near mode" or ""))
+	labels.hint:SetText((waiting and "Nothing collected yet. " or "") .. "Seen: " .. Orchard.stats.seen .. (Orchard.needsProximity and " | near mode" or ""))
 end
 
 ---Start a named loop and cancel the previous one.
@@ -997,76 +740,75 @@ local function warpToZone(zoneName)
 	end
 end
 
----Print details about the apple models and id sources to the console.
+---Fetch the current apples from the server and queue them.
+---@return number
+local function syncApples()
+	if not syncRemote then
+		return 0
+	end
+
+	local success, result = pcall(function()
+		return syncRemote:InvokeServer()
+	end)
+
+	if not success then
+		return 0
+	end
+
+	sampleLog("Sync", result)
+	queueApples(result, 0)
+
+	return type(result) == "table" and #result or 0
+end
+
+---Print the current collect state to the console.
 local function dumpAppleInfo()
 	local folder = workspace:FindFirstChild("AutumnApples")
-	local collectionService = game:GetService("CollectionService")
 
 	log("--- Apple info ---")
-	log("Folder:", folder and #folder:GetChildren() or "missing", "| idKey:", Orchard.idKey, "| table:", appleTable ~= nil, "| useEvents:", Orchard.useEvents)
+	log("Models:", folder and #folder:GetChildren() or "missing", "| pending:", countPending(), "| seen:", Orchard.stats.seen, "| collected:", Orchard.stats.collected)
+	log("Near mode:", Orchard.needsProximity, "| always near:", Settings.alwaysNear)
+	log("Server apples from Sync:", syncApples())
+end
 
-	if folder then
-		local shown = 0
+---Count the ids the server accepted in a collect result.
+---@param result any
+---@return table
+local function acceptedIds(result)
+	local accepted = {}
 
-		for _, child in ipairs(folder:GetChildren()) do
-			if child:IsA("Model") and shown < 3 then
-				shown += 1
-
-				local childNames = {}
-
-				for _, inner in ipairs(child:GetChildren()) do
-					table.insert(childNames, inner.Name .. ":" .. inner.ClassName)
-				end
-
-				log("Apple", child.Name, "attributes:", simpleDump(child:GetAttributes(), 0))
-				log("  tags:", simpleDump(collectionService:GetTags(child), 0), "children:", table.concat(childNames, ", "))
-				log("  position:", tostring(child:GetPivot().Position))
-			end
-		end
+	if type(result) ~= "table" then
+		return accepted
 	end
 
-	if syncRemote then
-		local success, result = pcall(function()
-			return syncRemote:InvokeServer()
-		end)
-
-		log("Sync ok:", success)
-
-		if serializer then
-			serializer.print(result)
-		else
-			log(simpleDump(result, 0))
-		end
+	for key in pairs(result) do
+		table.insert(accepted, tostring(key))
 	end
+
+	return accepted
 end
 
 ---Collect queued apples in batches.
 ---@param isActive function
 local function collectLoop(isActive)
-	local lastFolderScan = 0
+	local lastSync = 0
 
 	while isActive() do
-		pullAppleTable()
-
-		-- Newly spawned apples may get their id after they are parented.
-		if os.clock() - lastFolderScan > 1.5 then
-			lastFolderScan = os.clock()
-			scanApplesFolder()
+		-- Events can be missed, so ask the server for the full list now and then.
+		if os.clock() - lastSync > SYNC_INTERVAL then
+			lastSync = os.clock()
+			task.spawn(syncApples)
 		end
 
 		local inbox = Orchard.inbox
 		Orchard.inbox = {}
 
-		-- Event payload ids are only used when no better id source exists.
-		if Orchard.useEvents then
-			for _, arguments in ipairs(inbox) do
-				for index = 1, arguments.n do
-					scanValue(arguments[index], 0)
-				end
+		for _, arguments in ipairs(inbox) do
+			for index = 1, arguments.n do
+				queueApples(arguments[index], 0)
 			end
 		end
 
-		local folder = workspace:FindFirstChild("AutumnApples")
 		local batch = {}
 
 		for id in pairs(Orchard.pending) do
@@ -1080,11 +822,11 @@ local function collectLoop(isActive)
 		if #batch > 0 then
 			-- Some servers only accept collects close to the apple.
 			if Settings.alwaysNear or Orchard.needsProximity then
-				local instance = Orchard.idMap[batch[1]]
+				local entry = Orchard.entries[batch[1]]
 				local root = getRoot()
 
-				if instance and instance.Parent and root then
-					root.CFrame = CFrame.new(instance:GetPivot().Position + Vector3.new(0, 3, 0))
+				if entry and typeof(entry.position) == "Vector3" and root then
+					root.CFrame = CFrame.new(entry.position + Vector3.new(0, 3, 0))
 				end
 			end
 
@@ -1094,49 +836,33 @@ local function collectLoop(isActive)
 
 			sampleLog("Collect result", result)
 
-			-- Let the server remove collected apples before checking.
-			task.wait(0.25)
+			local accepted = acceptedIds(result)
+			local acceptedSet = {}
 
-			local known, gone = 0, 0
-
-			for _, id in ipairs(batch) do
-				local instance = Orchard.idMap[id]
-
-				if instance then
-					known += 1
-
-					if not folder or not instance:IsDescendantOf(folder) then
-						gone += 1
-					end
-				end
+			for _, id in ipairs(accepted) do
+				acceptedSet[id] = true
 			end
 
 			if success then
-				if known > 0 then
-					Orchard.stats.collected += gone
-					Orchard.rejects = gone == 0 and Orchard.rejects + 1 or 0
+				Orchard.stats.collected += #accepted
+				Orchard.rejects = #accepted == 0 and Orchard.rejects + 1 or 0
 
-					if Orchard.rejects >= 3 and not Orchard.needsProximity then
-						Orchard.needsProximity = true
-						table.clear(Orchard.collectedAt)
-						setStatus("Collects not taking effect, moving near apples.")
-					end
-				else
-					Orchard.stats.collected += #batch
+				if Orchard.rejects >= 5 and not Orchard.needsProximity then
+					Orchard.needsProximity = true
+					table.clear(Orchard.collectedAt)
+					setStatus("Collects rejected, moving near apples.")
 				end
 			end
 
 			for _, id in ipairs(batch) do
 				local attempts = (Orchard.pending[id] or 0) + 1
-				local instance = Orchard.idMap[id]
-				local stillThere = instance and folder and instance:IsDescendantOf(folder)
-
 				Orchard.pending[id] = nil
 
-				-- Retry apples that are still there, up to the attempt limit.
-				if (success and not stillThere) or attempts > MAX_COLLECT_ATTEMPTS then
+				-- Retry ids the server did not accept, up to the attempt limit.
+				if acceptedSet[id] or attempts > MAX_COLLECT_ATTEMPTS then
 					Orchard.collectedAt[id] = os.clock()
-				else
+					Orchard.entries[id] = nil
+				elseif success then
 					Orchard.pending[id] = attempts
 				end
 			end
@@ -1144,16 +870,10 @@ local function collectLoop(isActive)
 			refreshOrchard()
 		end
 
-		-- Forget old ids and removed apples so the memory does not grow forever.
+		-- Forget old ids so the memory does not grow forever.
 		for id, timestamp in pairs(Orchard.collectedAt) do
 			if os.clock() - timestamp > COLLECT_MEMORY then
 				Orchard.collectedAt[id] = nil
-			end
-		end
-
-		for id, instance in pairs(Orchard.idMap) do
-			if not instance.Parent then
-				Orchard.idMap[id] = nil
 			end
 		end
 
@@ -1171,38 +891,9 @@ local function startCollect()
 	Orchard.stats.startedAt = os.clock()
 	Orchard.rejects = 0
 	Orchard.needsProximity = false
-	Orchard.useEvents = true
 
 	if Settings.warpApples then
 		warpToZone("AppleArea")
-	end
-
-	-- Prefer an id stored on the apple models themselves.
-	Orchard.idKey = discoverIdKey()
-
-	if Orchard.idKey then
-		Orchard.useEvents = false
-		log("ID source:", Orchard.idKey)
-	end
-
-	scanApplesFolder()
-
-	-- Otherwise look for the game's own apple table.
-	if not Orchard.idKey and not appleTable then
-		task.spawn(scanForAppleTable)
-	end
-
-	-- Read the sync format once for debugging.
-	if syncRemote then
-		task.spawn(function()
-			local success, result = pcall(function()
-				return syncRemote:InvokeServer()
-			end)
-
-			if success then
-				sampleLog("Sync", result)
-			end
-		end)
 	end
 
 	startLoop("collect", collectLoop)
@@ -1301,179 +992,6 @@ local function connectAppleEvents()
 	if frenzyEvent then
 		table.insert(Orchard.connections, frenzyEvent.OnClientEvent:Connect(onAppleEvent("Frenzy event")))
 	end
-
-	local applesFolder = workspace:FindFirstChild("AutumnApples")
-
-	if applesFolder then
-		table.insert(Orchard.connections, applesFolder.DescendantAdded:Connect(function(instance)
-			if Orchard.enabled.collect and instance:IsA("Model") then
-				task.delay(0.1, scanInstance, instance)
-			end
-		end))
-	end
-end
-
----Add clear labels and buttons to the window controls.
----@param window table
-local function improveWindowUi(window)
-	local items = window.Items
-	local main = items.MainFrame.Instance
-	local scale = items.UIScale.Instance
-	local runService = game:GetService("RunService")
-
-	-- Shared tooltip shown when hovering the controls.
-	local tip = Instance.new("TextLabel")
-	tip.Visible = false
-	tip.ZIndex = 200
-	tip.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
-	tip.BackgroundTransparency = 0.2
-	tip.TextColor3 = Color3.fromRGB(255, 255, 255)
-	tip.FontFace = uiLib.Font
-	tip.TextSize = 13
-	tip.Size = UDim2.fromOffset(100, 22)
-	tip.Parent = main
-
-	local tipCorner = Instance.new("UICorner")
-	tipCorner.CornerRadius = UDim.new(0, 5)
-	tipCorner.Parent = tip
-
-	---Show the tooltip near a gui object.
-	---@param target GuiObject
-	---@param text string
-	local function showTip(target, text)
-		tip.Text = text
-
-		local width = tip.TextBounds.X + 16
-		local factor = math.max(scale.Scale, 0.01)
-		local relative = (target.AbsolutePosition - main.AbsolutePosition) / factor
-		local mainSize = main.AbsoluteSize / factor
-		local x = math.clamp(relative.X + target.AbsoluteSize.X / factor / 2 - width / 2, 4, math.max(mainSize.X - width - 4, 4))
-		local y = relative.Y + target.AbsoluteSize.Y / factor + 6
-
-		if y + 22 > mainSize.Y then
-			y = relative.Y - 28
-		end
-
-		tip.Size = UDim2.fromOffset(width, 22)
-		tip.Position = UDim2.fromOffset(x, y)
-		tip.Visible = true
-	end
-
-	---Attach a tooltip to a gui object.
-	---@param target GuiObject
-	---@param text string
-	local function attachTip(target, text)
-		target.MouseEnter:Connect(function()
-			showTip(target, text)
-		end)
-
-		target.MouseLeave:Connect(function()
-			tip.Visible = false
-		end)
-	end
-
-	---Create a labeled header button.
-	---@param label string
-	---@param offsetX number
-	---@param tooltip string
-	---@param callback function
-	local function createHeaderButton(label, offsetX, tooltip, callback)
-		local button = Instance.new("TextButton")
-		button.AutoButtonColor = true
-		button.AnchorPoint = Vector2.new(1, 0)
-		button.Position = UDim2.new(1, offsetX, 0, 11)
-		button.Size = UDim2.fromOffset(34, 32)
-		button.BackgroundTransparency = 0.2
-		button.BorderSizePixel = 0
-		button.FontFace = uiLib.Font
-		button.Text = label
-		button.TextSize = 13
-		button.ZIndex = 3
-		button.Parent = main
-
-		local corner = Instance.new("UICorner")
-		corner.CornerRadius = UDim.new(0, 7)
-		corner.Parent = button
-
-		uiLib:AddToTheme({ Instance = button }, { BackgroundColor3 = "Element", TextColor3 = "Text" })
-
-		button.Activated:Connect(callback)
-		attachTip(button, tooltip)
-	end
-
-	local function setScale(value)
-		scale.Scale = math.clamp(value, 0.4, 2.5)
-	end
-
-	createHeaderButton("Hide", -224, "Hide menu (tap the round button to open)", function()
-		window:SetOpen(false)
-	end)
-
-	createHeaderButton("A-", -182, "Make the menu smaller", function()
-		setScale(scale.Scale - 0.1)
-	end)
-
-	createHeaderButton("A+", -140, "Make the menu bigger", function()
-		setScale(scale.Scale + 0.1)
-	end)
-
-	-- Make the corner resize handles bigger and easier to see.
-	for _, handle in ipairs({ items.ResizeBR, items.ResizeTL }) do
-		local instance = handle.Instance
-		instance.Size = UDim2.fromOffset(28, 28)
-
-		for _, child in ipairs(instance:GetChildren()) do
-			if child:IsA("Frame") and child.Size.X.Offset == 2 then
-				child.BackgroundTransparency = 0
-			end
-		end
-
-		attachTip(instance, "Drag to resize")
-	end
-
-	-- Make the round open/close button obvious.
-	local floating = items.FloatingButton.Instance
-	floating.Size = UDim2.fromOffset(56, 56)
-	floating.BackgroundTransparency = 0.15
-
-	for _, child in ipairs(items.FloatingLogo.Instance:GetChildren()) do
-		if child:IsA("UIGradient") then
-			child.Enabled = false
-		end
-	end
-
-	items.FloatingLogo.Instance.ImageColor3 = Color3.fromRGB(255, 255, 255)
-
-	local ring = Instance.new("UIStroke")
-	ring.Thickness = 2
-	ring.Parent = floating
-	uiLib:AddToTheme({ Instance = ring }, { Color = "Accent" })
-
-	local caption = Instance.new("TextLabel")
-	caption.BackgroundTransparency = 1
-	caption.AnchorPoint = Vector2.new(0.5, 0)
-	caption.Position = UDim2.new(0.5, 0, 1, 4)
-	caption.AutomaticSize = Enum.AutomaticSize.XY
-	caption.Size = UDim2.fromOffset(0, 0)
-	caption.FontFace = uiLib.Font
-	caption.TextSize = 13
-	caption.TextColor3 = Color3.fromRGB(255, 255, 255)
-	caption.TextStrokeTransparency = 0.4
-	caption.ZIndex = 128
-	caption.Text = "Hide menu"
-	caption.Parent = floating
-
-	-- Keep the caption in sync with the window state.
-	local lastState = nil
-
-	uiLib:Connect(runService.Heartbeat, function()
-		if window.IsOpen == lastState then
-			return
-		end
-
-		lastState = window.IsOpen
-		caption.Text = lastState and "Hide menu" or "Open menu"
-	end)
 end
 
 ---Build the interface.
@@ -1667,14 +1185,6 @@ local function buildInterface()
 		Icon = getIcon("search"),
 		Callback = function()
 			task.spawn(dumpAppleInfo)
-		end,
-	})
-
-	collectSection:Button({
-		Name = "Rescan apple table (GC)",
-		Icon = getIcon("refresh-cw"),
-		Callback = function()
-			task.spawn(scanForAppleTable)
 		end,
 	})
 
