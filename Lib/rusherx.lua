@@ -1826,6 +1826,22 @@ index3.Window = function(arg, arg2)
 	else
 		items.UIScale = index5:Create("UIScale", { Parent = items.MainFrame.Instance, Scale = 0.875 })
 	end
+	-- Resize icon from the Icons dist (fallback id used until the dist loads).
+	local RESIZE_ICON = { Image = "rbxassetid://117298577948096", Targets = {} }
+	task.spawn(function()
+		local ok, icons = pcall(function()
+			local response = request({ Url = "https://raw.githubusercontent.com/alwayszoey/script-openv1/refs/heads/main/assets/dist/Icons.lua", Method = "GET" })
+			return loadstring(response.Body)()
+		end)
+		local image = ok and type(icons) == "table" and icons["move-diagonal-2"]
+		if not image then
+			return
+		end
+		RESIZE_ICON.Image = image
+		for _, target in RESIZE_ICON.Targets do
+			target.Image = image
+		end
+	end)
 	local function f27(arg3, arg4, arg5)
 		local tween = index5:Create("TextButton", {
 			Parent = items.MainFrame.Instance, Text = "", AutoButtonColor = false, Size = UDim2.new(0, 20, 0, 20), AnchorPoint = arg3,
@@ -1846,22 +1862,21 @@ index3.Window = function(arg, arg2)
 			local accentGradient = index3.Theme.AccentGradient
 			return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(1, accentGradient) })
 		end })
-		for i = 1, 3 do
-			local n = 3 + (i - 1) * 3
-			local tween3 = index5:Create("Frame", {
-				Parent = tween.Instance, Size = UDim2.new(0, 2, 0, 7), AnchorPoint = arg3,
-				Position = UDim2.new(arg3.X, arg3.X == 1 and -n or n, arg3.Y, arg3.Y == 1 and -n or n), Rotation = -45,
-				BackgroundTransparency = 0.35, ZIndex = 6, BackgroundColor3 = Color3.fromRGB(220, 220, 220),
-				BorderColor3 = Color3.fromRGB(27, 42, 53),
-			})
-			tween3:AddToTheme({ BackgroundColor3 = "Text" })
-			index5:Create("UICorner", { Parent = tween3.Instance, CornerRadius = UDim.new(1, 0) })
-		end
+		-- Diagonal two-headed arrow so the corner clearly reads as a resize handle.
+		local resizeIcon = index5:Create("ImageLabel", {
+			Parent = tween.Instance, Size = UDim2.new(0, 12, 0, 12), AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(0.5, 0, 0.5, 0), BackgroundTransparency = 1, ImageTransparency = 0.3, ZIndex = 6,
+			Image = RESIZE_ICON.Image, ImageColor3 = Color3.fromRGB(220, 220, 220),
+		})
+		resizeIcon:AddToTheme({ ImageColor3 = "Text" })
+		table.insert(RESIZE_ICON.Targets, resizeIcon.Instance)
 		tween:OnHover(function()
 			tween2:Tween(TweenInfo.new(index3.Tween.Time + 0.15, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 0 })
 			tween:Tween(nil, { BackgroundTransparency = 0.3 })
+			resizeIcon:Tween(nil, { ImageTransparency = 0 })
 		end)
 		tween:OnHoverLeave(function()
+			resizeIcon:Tween(nil, { ImageTransparency = 0.3 })
 			tween2:Tween(TweenInfo.new(index3.Tween.Time + 0.15, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Size = UDim2.new(0, 0, 0, 0), BackgroundTransparency = 1 })
 			tween:Tween(nil, { BackgroundTransparency = 1 })
 		end)
