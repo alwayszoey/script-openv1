@@ -29,7 +29,8 @@ local APPLE_UPGRADES = {
 	"Leaf Picker", "Apple Shower", "Rare Shine", "Mega Apples", "Apple Frenzy", "Orchard Mastery",
 }
 local REBIRTH_UPGRADES = { "Auto Picker" }
-local COLLECT_BATCH = 20
+local SCAN_BUDGET = 1500
+local MAX_INBOX = 20
 local MAX_ID_LENGTH = 7
 local COLLECT_MEMORY = 120
 local MAX_COLLECT_ATTEMPTS = 2
@@ -67,6 +68,7 @@ local Orchard = {
 	enabled = { collect = false, rebirth = false, upgrade = false },
 	tokens = { collect = 0, rebirth = 0, upgrade = 0 },
 	pending = {},
+	inbox = {},
 	collectedAt = {},
 	samples = {},
 	connections = {},
@@ -75,7 +77,7 @@ local Orchard = {
 }
 
 local Settings = { mode = MODE_UNTIL, amount = 1, delay = 0.3, antiAfk = true, warp = true, selected = {},
-	collectDelay = 0.15, warpApples = false, rebirthInterval = 5, rebirthMinApples = 0, rebirthUpgrades = table.clone(REBIRTH_UPGRADES),
+	collectDelay = 0.4, batchSize = 5, warpApples = false, rebirthInterval = 5, rebirthMinApples = 0, rebirthUpgrades = table.clone(REBIRTH_UPGRADES),
 	upgradeInterval = 1, buyMax = true, upgrades = table.clone(APPLE_UPGRADES),
 }
 local uiLib = nil
@@ -569,6 +571,35 @@ local function setRune(index, state)
 	end
 end
 
+---Small depth-limited dump used when the serializer is not loaded.
+---@param value any
+---@param depth number
+---@return string
+local function simpleDump(value, depth)
+	if type(value) ~= "table" then
+		return tostring(value)
+	end
+
+	if depth >= 3 then
+		return "{...}"
+	end
+
+	local parts, count = {}, 0
+
+	for key, child in pairs(value) do
+		count += 1
+
+		if count > 12 then
+			table.insert(parts, "...")
+			break
+		end
+
+		table.insert(parts, tostring(key) .. "=" .. simpleDump(child, depth + 1))
+	end
+
+	return "{" .. table.concat(parts, ", ") .. "}"
+end
+
 ---Print a raw value a limited number of times so the real format can be verified.
 ---@param kind string
 ---@param value any
@@ -583,7 +614,7 @@ local function sampleLog(kind, value)
 	if serializer then
 		serializer.print(value)
 	else
-		log(tostring(value))
+		log(simpleDump(value, 0))
 	end
 end
 
@@ -631,10 +662,16 @@ end
 ---Walk a remote payload and queue every digit-string id inside it.
 ---@param value any
 ---@param depth number
-local function scanValue(value, depth)
-	if depth > 5 then
+---@param state table?
+local function scanValue(value, depth, state)
+	state = state or { budget = SCAN_BUDGET, seen = {} }
+
+	-- Budget and seen set keep huge or shared payloads from hanging the client.
+	if depth > 5 or state.budget <= 0 then
 		return
 	end
+
+	state.budget -= 1
 
 	local valueType = type(value)
 
@@ -643,16 +680,18 @@ local function scanValue(value, depth)
 		return
 	end
 
-	if valueType ~= "table" then
+	if valueType ~= "table" or state.seen[value] then
 		return
 	end
+
+	state.seen[value] = true
 
 	for key, child in pairs(value) do
 		if type(key) == "string" then
 			queueId(key)
 		end
 
-		scanValue(child, depth + 1)
+		scanValue(child, depth + 1, state)
 	end
 end
 
@@ -854,6 +893,15 @@ local function collectLoop(isActive)
 	while isActive() do
 		pullAppleTable()
 
+		local inbox = Orchard.inbox
+		Orchard.inbox = {}
+
+		for _, arguments in ipairs(inbox) do
+			for index = 1, arguments.n do
+				scanValue(arguments[index], 0)
+			end
+		end
+
 		-- Nothing arrived from events, so look for the game's own apple table once.
 		if not appleTable and not appleScanTried and Orchard.stats.collected == 0 and os.clock() - Orchard.stats.startedAt > 3 and countPending() == 0 then
 			task.spawn(scanForAppleTable)
@@ -864,7 +912,7 @@ local function collectLoop(isActive)
 		for id in pairs(Orchard.pending) do
 			table.insert(batch, id)
 
-			if #batch >= COLLECT_BATCH then
+			if #batch >= Settings.batchSize then
 				break
 			end
 		end
@@ -901,7 +949,7 @@ local function collectLoop(isActive)
 			end
 		end
 
-		task.wait(Settings.collectDelay)
+		task.wait(math.max(Settings.collectDelay, 0.1))
 	end
 end
 
@@ -1021,11 +1069,14 @@ local function connectAppleEvents()
 				return
 			end
 
+			-- Keep the handler cheap, the collect loop scans the payload later.
 			local arguments = table.pack(...)
 			sampleLog(kind, arguments)
 
-			for index = 1, arguments.n do
-				scanValue(arguments[index], 0)
+			table.insert(Orchard.inbox, arguments)
+
+			if #Orchard.inbox > MAX_INBOX then
+				table.remove(Orchard.inbox, 1)
 			end
 		end
 	end
@@ -1042,11 +1093,174 @@ local function connectAppleEvents()
 
 	if applesFolder then
 		table.insert(Orchard.connections, applesFolder.DescendantAdded:Connect(function(instance)
-			if Orchard.enabled.collect and (instance:IsA("Model") or instance:IsA("BasePart")) then
+			if Orchard.enabled.collect and instance:IsA("Model") then
 				scanInstance(instance)
 			end
 		end))
 	end
+end
+
+---Add clear labels and buttons to the window controls.
+---@param window table
+local function improveWindowUi(window)
+	local items = window.Items
+	local main = items.MainFrame.Instance
+	local scale = items.UIScale.Instance
+	local runService = game:GetService("RunService")
+
+	-- Shared tooltip shown when hovering the controls.
+	local tip = Instance.new("TextLabel")
+	tip.Visible = false
+	tip.ZIndex = 200
+	tip.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+	tip.BackgroundTransparency = 0.2
+	tip.TextColor3 = Color3.fromRGB(255, 255, 255)
+	tip.FontFace = uiLib.Font
+	tip.TextSize = 13
+	tip.Size = UDim2.fromOffset(100, 22)
+	tip.Parent = main
+
+	local tipCorner = Instance.new("UICorner")
+	tipCorner.CornerRadius = UDim.new(0, 5)
+	tipCorner.Parent = tip
+
+	---Show the tooltip near a gui object.
+	---@param target GuiObject
+	---@param text string
+	local function showTip(target, text)
+		tip.Text = text
+
+		local width = tip.TextBounds.X + 16
+		local factor = math.max(scale.Scale, 0.01)
+		local relative = (target.AbsolutePosition - main.AbsolutePosition) / factor
+		local mainSize = main.AbsoluteSize / factor
+		local x = math.clamp(relative.X + target.AbsoluteSize.X / factor / 2 - width / 2, 4, math.max(mainSize.X - width - 4, 4))
+		local y = relative.Y + target.AbsoluteSize.Y / factor + 6
+
+		if y + 22 > mainSize.Y then
+			y = relative.Y - 28
+		end
+
+		tip.Size = UDim2.fromOffset(width, 22)
+		tip.Position = UDim2.fromOffset(x, y)
+		tip.Visible = true
+	end
+
+	---Attach a tooltip to a gui object.
+	---@param target GuiObject
+	---@param text string
+	local function attachTip(target, text)
+		target.MouseEnter:Connect(function()
+			showTip(target, text)
+		end)
+
+		target.MouseLeave:Connect(function()
+			tip.Visible = false
+		end)
+	end
+
+	---Create a labeled header button.
+	---@param label string
+	---@param offsetX number
+	---@param tooltip string
+	---@param callback function
+	local function createHeaderButton(label, offsetX, tooltip, callback)
+		local button = Instance.new("TextButton")
+		button.AutoButtonColor = true
+		button.AnchorPoint = Vector2.new(1, 0)
+		button.Position = UDim2.new(1, offsetX, 0, 11)
+		button.Size = UDim2.fromOffset(34, 32)
+		button.BackgroundTransparency = 0.2
+		button.BorderSizePixel = 0
+		button.FontFace = uiLib.Font
+		button.Text = label
+		button.TextSize = 13
+		button.ZIndex = 3
+		button.Parent = main
+
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(0, 7)
+		corner.Parent = button
+
+		uiLib:AddToTheme({ Instance = button }, { BackgroundColor3 = "Element", TextColor3 = "Text" })
+
+		button.Activated:Connect(callback)
+		attachTip(button, tooltip)
+	end
+
+	local function setScale(value)
+		scale.Scale = math.clamp(value, 0.4, 2.5)
+	end
+
+	createHeaderButton("Hide", -224, "Hide menu (tap the round button to open)", function()
+		window:SetOpen(false)
+	end)
+
+	createHeaderButton("A-", -182, "Make the menu smaller", function()
+		setScale(scale.Scale - 0.1)
+	end)
+
+	createHeaderButton("A+", -140, "Make the menu bigger", function()
+		setScale(scale.Scale + 0.1)
+	end)
+
+	-- Make the corner resize handles bigger and easier to see.
+	for _, handle in ipairs({ items.ResizeBR, items.ResizeTL }) do
+		local instance = handle.Instance
+		instance.Size = UDim2.fromOffset(28, 28)
+
+		for _, child in ipairs(instance:GetChildren()) do
+			if child:IsA("Frame") and child.Size.X.Offset == 2 then
+				child.BackgroundTransparency = 0
+			end
+		end
+
+		attachTip(instance, "Drag to resize")
+	end
+
+	-- Make the round open/close button obvious.
+	local floating = items.FloatingButton.Instance
+	floating.Size = UDim2.fromOffset(56, 56)
+	floating.BackgroundTransparency = 0.15
+
+	for _, child in ipairs(items.FloatingLogo.Instance:GetChildren()) do
+		if child:IsA("UIGradient") then
+			child.Enabled = false
+		end
+	end
+
+	items.FloatingLogo.Instance.ImageColor3 = Color3.fromRGB(255, 255, 255)
+
+	local ring = Instance.new("UIStroke")
+	ring.Thickness = 2
+	ring.Parent = floating
+	uiLib:AddToTheme({ Instance = ring }, { Color = "Accent" })
+
+	local caption = Instance.new("TextLabel")
+	caption.BackgroundTransparency = 1
+	caption.AnchorPoint = Vector2.new(0.5, 0)
+	caption.Position = UDim2.new(0.5, 0, 1, 4)
+	caption.AutomaticSize = Enum.AutomaticSize.XY
+	caption.Size = UDim2.fromOffset(0, 0)
+	caption.FontFace = uiLib.Font
+	caption.TextSize = 13
+	caption.TextColor3 = Color3.fromRGB(255, 255, 255)
+	caption.TextStrokeTransparency = 0.4
+	caption.ZIndex = 128
+	caption.Text = "Hide menu"
+	caption.Parent = floating
+
+	-- Keep the caption in sync with the window state.
+	local lastState = nil
+
+	uiLib:Connect(runService.Heartbeat, function()
+		if window.IsOpen == lastState then
+			return
+		end
+
+		lastState = window.IsOpen
+		caption.Text = lastState and "Hide menu" or "Open menu"
+	end)
 end
 
 ---Build the interface.
@@ -1195,13 +1409,25 @@ local function buildInterface()
 	collectSection:Slider({
 		Name = "Collect delay",
 		Flag = "CollectDelay",
-		Min = 0.05,
-		Max = 1,
+		Min = 0.1,
+		Max = 2,
 		Default = Settings.collectDelay,
 		Decimals = 0.01,
 		Suffix = "s",
 		Callback = function(value)
 			Settings.collectDelay = value
+		end,
+	})
+
+	collectSection:Slider({
+		Name = "Apples per batch",
+		Flag = "BatchSize",
+		Min = 1,
+		Max = 20,
+		Default = Settings.batchSize,
+		Decimals = 1,
+		Callback = function(value)
+			Settings.batchSize = math.floor(value)
 		end,
 	})
 
@@ -1330,6 +1556,11 @@ local function buildInterface()
 	})
 
 	uiLib:CreateSettingsPage(window)
+
+	local improved, improveError = pcall(improveWindowUi, window)
+	if not improved then
+		log("Window ui tweaks failed:", improveError)
+	end
 end
 
 ---Clean up everything this script created.
@@ -1363,6 +1594,7 @@ local function initializeScript()
 	end)
 
 	pcall(loadSerializer)
+	log("Serializer:", serializer and "loaded" or "missing (using simple dump)")
 
 	-- Keep the player from being kicked for idling.
 	localPlayer.Idled:Connect(function()
