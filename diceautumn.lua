@@ -31,6 +31,8 @@ local APPLE_UPGRADES = {
 local REBIRTH_UPGRADES = { "Auto Picker" }
 local SYNC_INTERVAL = 3
 local MAX_INBOX = 200
+local REACH_MARGIN = 12
+local EMPTY_BATCH_WARNING = 8
 local MAX_ID_LENGTH = 7
 local COLLECT_MEMORY = 120
 local MAX_COLLECT_ATTEMPTS = 2
@@ -68,6 +70,8 @@ local Orchard = {
 	inbox = {},
 	entries = {},
 	rejects = 0,
+	reach = nil,
+	reachLogs = 0,
 	needsProximity = false,
 	collectedAt = {},
 	samples = {},
@@ -77,7 +81,7 @@ local Orchard = {
 }
 
 local Settings = { mode = MODE_UNTIL, amount = 1, delay = 0.3, antiAfk = true, warp = true, selected = {},
-	collectDelay = 0.3, batchSize = 8, alwaysNear = false, warpApples = false, rebirthInterval = 5, rebirthMinApples = 0, rebirthUpgrades = table.clone(REBIRTH_UPGRADES),
+	collectDelay = 0.3, batchSize = 8, alwaysNear = false, skipOutOfReach = true, warpApples = false, rebirthInterval = 5, rebirthMinApples = 0, rebirthUpgrades = table.clone(REBIRTH_UPGRADES),
 	upgradeInterval = 1, buyMax = true, upgrades = table.clone(APPLE_UPGRADES),
 }
 local uiLib = nil
@@ -710,7 +714,9 @@ local function refreshOrchard()
 
 	local waiting = Orchard.enabled.collect and Orchard.stats.collected == 0 and os.clock() - Orchard.stats.startedAt > 10
 
-	labels.hint:SetText((waiting and "Nothing collected yet. " or "") .. "Seen: " .. Orchard.stats.seen .. " | last batch: " .. Orchard.stats.lastBatch .. (Orchard.needsProximity and " | near mode" or ""))
+	local reach = Orchard.reach and (math.floor(Orchard.reach) .. " studs") or "?"
+
+	labels.hint:SetText((waiting and "Nothing collected yet. " or "") .. "Seen: " .. Orchard.stats.seen .. " | last batch: " .. Orchard.stats.lastBatch .. " | reach: " .. reach .. (Settings.alwaysNear and " | near mode" or ""))
 end
 
 ---Start a named loop and cancel the previous one.
@@ -767,7 +773,7 @@ local function dumpAppleInfo()
 
 	log("--- Apple info ---")
 	log("Models:", folder and #folder:GetChildren() or "missing", "| pending:", countPending(), "| seen:", Orchard.stats.seen, "| collected:", Orchard.stats.collected)
-	log("Near mode:", Orchard.needsProximity, "| always near:", Settings.alwaysNear)
+	log("Reach:", Orchard.reach, "| move near:", Settings.alwaysNear)
 	log("Server apples from Sync:", syncApples())
 end
 
@@ -786,6 +792,68 @@ local function acceptedIds(result)
 	end
 
 	return accepted
+end
+
+---Pick the closest pending apples first and remember how far each one is.
+---@return table, table
+local function pickBatch()
+	local root = getRoot()
+	local candidates = {}
+
+	for id in pairs(Orchard.pending) do
+		local entry = Orchard.entries[id]
+		local distance = math.huge
+
+		if root and entry and typeof(entry.position) == "Vector3" then
+			distance = (root.Position - entry.position).Magnitude
+		end
+
+		table.insert(candidates, { id = id, distance = distance })
+	end
+
+	table.sort(candidates, function(left, right)
+		return left.distance < right.distance
+	end)
+
+	-- Once the server's reach is known, do not waste calls on apples beyond it.
+	local limit = (Orchard.reach and Settings.skipOutOfReach) and (Orchard.reach + REACH_MARGIN) or math.huge
+	local batch, distances = {}, {}
+
+	-- Every few batches probe just past the known reach in case it is larger.
+	Orchard.pickCount = (Orchard.pickCount or 0) + 1
+	local probing = limit ~= math.huge and Orchard.pickCount % 10 == 0
+
+	for _, candidate in ipairs(candidates) do
+		local skip = probing and candidate.distance <= limit
+
+		if not probing and candidate.distance > limit then
+			break
+		end
+
+		if not skip then
+			table.insert(batch, candidate.id)
+			distances[candidate.id] = candidate.distance
+
+			if #batch >= Settings.batchSize then
+				break
+			end
+		end
+	end
+
+	return batch, distances
+end
+
+---Format distances for the console.
+---@param list table
+---@return string
+local function formatDistances(list)
+	local parts = {}
+
+	for _, value in ipairs(list) do
+		table.insert(parts, value == math.huge and "?" or tostring(math.floor(value)))
+	end
+
+	return table.concat(parts, ",")
 end
 
 ---Collect queued apples in batches.
@@ -809,19 +877,11 @@ local function collectLoop(isActive)
 			end
 		end
 
-		local batch = {}
-
-		for id in pairs(Orchard.pending) do
-			table.insert(batch, id)
-
-			if #batch >= Settings.batchSize then
-				break
-			end
-		end
+		local batch, distances = pickBatch()
 
 		if #batch > 0 then
-			-- Some servers only accept collects close to the apple.
-			if Settings.alwaysNear or Orchard.needsProximity then
+			-- Optional: move next to the apple before collecting.
+			if Settings.alwaysNear then
 				local entry = Orchard.entries[batch[1]]
 				local root = getRoot()
 
@@ -838,9 +898,29 @@ local function collectLoop(isActive)
 
 			local accepted = acceptedIds(result)
 			local acceptedSet = {}
+			local acceptedDistances, rejectedDistances = {}, {}
 
 			for _, id in ipairs(accepted) do
 				acceptedSet[id] = true
+			end
+
+			for _, id in ipairs(batch) do
+				if acceptedSet[id] then
+					table.insert(acceptedDistances, distances[id])
+
+					-- The farthest accepted apple tells how far the server lets us reach.
+					if distances[id] ~= math.huge then
+						Orchard.reach = math.max(Orchard.reach or 0, distances[id])
+					end
+				else
+					table.insert(rejectedDistances, distances[id])
+				end
+			end
+
+			-- Log the first batches so the real reach can be read from the console.
+			if Orchard.reachLogs < 6 then
+				Orchard.reachLogs += 1
+				log("Batch distances | accepted:", formatDistances(acceptedDistances), "| rejected:", formatDistances(rejectedDistances))
 			end
 
 			Orchard.stats.lastBatch = string.format("%d/%d accepted", #accepted, #batch)
@@ -849,10 +929,8 @@ local function collectLoop(isActive)
 				Orchard.stats.collected += #accepted
 				Orchard.rejects = #accepted == 0 and Orchard.rejects + 1 or 0
 
-				if Orchard.rejects >= 5 and not Orchard.needsProximity then
-					Orchard.needsProximity = true
-					table.clear(Orchard.collectedAt)
-					setStatus("Collects rejected, moving near apples.")
+				if Orchard.rejects == EMPTY_BATCH_WARNING then
+					setStatus("Nothing accepted, stand closer to apples or upgrade Long Reach.")
 				end
 			end
 
@@ -892,7 +970,7 @@ local function startCollect()
 
 	Orchard.stats.startedAt = os.clock()
 	Orchard.rejects = 0
-	Orchard.needsProximity = false
+	Orchard.reachLogs = 0
 
 	if Settings.warpApples then
 		warpToZone("AppleArea")
@@ -1165,7 +1243,7 @@ local function buildInterface()
 	})
 
 	collectSection:Toggle({
-		Name = "Warp to apple area on start",
+		Name = "Warp to apple field on start",
 		Flag = "WarpApples",
 		Default = false,
 		Callback = function(state)
@@ -1174,7 +1252,16 @@ local function buildInterface()
 	})
 
 	collectSection:Toggle({
-		Name = "Always move near apples",
+		Name = "Skip apples out of reach",
+		Flag = "SkipOutOfReach",
+		Default = true,
+		Callback = function(state)
+			Settings.skipOutOfReach = state
+		end,
+	})
+
+	collectSection:Toggle({
+		Name = "Move near apples (warps)",
 		Flag = "AlwaysNear",
 		Default = false,
 		Callback = function(state)
