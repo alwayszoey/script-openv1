@@ -24,6 +24,16 @@ local MODE_UNTIL = "Stop on selected rune"
 local DEFAULT_MYTHICAL_INDEX = 6
 local ZONE_RADIUS = 35
 local MAX_FAILS = 5
+local APPLE_UPGRADES = {
+	"Juicy Apples", "Faster Growth", "Bigger Harvest", "Lucky Apples", "Long Reach", "Double Pick", "Apple Combo",
+	"Leaf Picker", "Apple Shower", "Rare Shine", "Mega Apples", "Apple Frenzy", "Orchard Mastery",
+}
+local REBIRTH_UPGRADES = { "Auto Picker" }
+local COLLECT_BATCH = 20
+local MAX_ID_LENGTH = 7
+local COLLECT_MEMORY = 120
+local MAX_COLLECT_ATTEMPTS = 2
+local MAX_SAMPLES = 3
 local UI_LIB_URL = "https://raw.githubusercontent.com/alwayszoey/script-openv1/refs/heads/main/Lib/rusherx.lua"
 local ICONS_URL = "https://raw.githubusercontent.com/alwayszoey/script-openv1/refs/heads/main/assets/dist/Icons.lua"
 local SERIALIZER_URL = "https://raw.githubusercontent.com/Awakenchan/GcViewerV2/refs/heads/main/Utility/Data2Code%40Amity.lua"
@@ -40,7 +50,34 @@ local runeService = networkFolder and networkFolder:WaitForChild("AppleRuneServi
 local rollRemote = runeService and runeService:WaitForChild("RF", 5) and runeService.RF:WaitForChild("Roll", 5)
 local travelRemote = networkFolder and networkFolder:FindFirstChild("AutumnService") and networkFolder.AutumnService.RF:FindFirstChild("Travel")
 
-local Settings = { mode = MODE_UNTIL, amount = 1, delay = 0.3, antiAfk = true, warp = true, selected = {} }
+local appleService = networkFolder and networkFolder:FindFirstChild("AppleService")
+local collectRemote = appleService and appleService.RF:FindFirstChild("Collect")
+local syncRemote = appleService and appleService.RF:FindFirstChild("Sync")
+local upgradeRemote = appleService and appleService.RF:FindFirstChild("BuyUpgrade")
+local updateEvent = appleService and appleService.RE:FindFirstChild("Update")
+local frenzyEvent = appleService and appleService.RE:FindFirstChild("Frenzy")
+local rebirthService = networkFolder and networkFolder:FindFirstChild("AppleRebirthService")
+local rebirthRemote = rebirthService and rebirthService.RF:FindFirstChild("Rebirth")
+local rebirthUpgradeRemote = rebirthService and rebirthService.RF:FindFirstChild("BuyUpgrade")
+
+local appleTable = nil
+local appleScanTried = false
+
+local Orchard = {
+	enabled = { collect = false, rebirth = false, upgrade = false },
+	tokens = { collect = 0, rebirth = 0, upgrade = 0 },
+	pending = {},
+	collectedAt = {},
+	samples = {},
+	connections = {},
+	labels = {},
+	stats = { collected = 0, rebirths = 0, upgradeCalls = 0, startedAt = 0 },
+}
+
+local Settings = { mode = MODE_UNTIL, amount = 1, delay = 0.3, antiAfk = true, warp = true, selected = {},
+	collectDelay = 0.15, warpApples = false, rebirthInterval = 5, rebirthMinApples = 0, rebirthUpgrades = table.clone(REBIRTH_UPGRADES),
+	upgradeInterval = 1, buyMax = true, upgrades = table.clone(APPLE_UPGRADES),
+}
 local uiLib = nil
 local icons = nil
 local serializer = nil
@@ -532,6 +569,486 @@ local function setRune(index, state)
 	end
 end
 
+---Print a raw value a limited number of times so the real format can be verified.
+---@param kind string
+---@param value any
+local function sampleLog(kind, value)
+	Orchard.samples[kind] = (Orchard.samples[kind] or 0) + 1
+	if Orchard.samples[kind] > MAX_SAMPLES then
+		return
+	end
+
+	log("Sample " .. kind .. " #" .. Orchard.samples[kind] .. " (" .. typeof(value) .. "):")
+
+	if serializer then
+		serializer.print(value)
+	else
+		log(tostring(value))
+	end
+end
+
+---Read a dropdown selection (array or map) into a list of names.
+---@param value any
+---@return table
+local function readSelection(value)
+	local result = {}
+
+	if type(value) ~= "table" then
+		if value then
+			table.insert(result, tostring(value))
+		end
+
+		return result
+	end
+
+	for key, entry in pairs(value) do
+		if type(key) == "number" then
+			table.insert(result, tostring(entry))
+		elseif entry then
+			table.insert(result, tostring(key))
+		end
+	end
+
+	return result
+end
+
+---Queue an apple id for collection.
+---@param id any
+local function queueId(id)
+	id = tostring(id)
+
+	if #id > MAX_ID_LENGTH or not id:match("^%d+$") then
+		return
+	end
+
+	if Orchard.collectedAt[id] or Orchard.pending[id] then
+		return
+	end
+
+	Orchard.pending[id] = 0
+end
+
+---Walk a remote payload and queue every digit-string id inside it.
+---@param value any
+---@param depth number
+local function scanValue(value, depth)
+	if depth > 5 then
+		return
+	end
+
+	local valueType = type(value)
+
+	if valueType == "string" then
+		queueId(value)
+		return
+	end
+
+	if valueType ~= "table" then
+		return
+	end
+
+	for key, child in pairs(value) do
+		if type(key) == "string" then
+			queueId(key)
+		end
+
+		scanValue(child, depth + 1)
+	end
+end
+
+---Queue the id of an apple instance in the workspace.
+---@param instance Instance
+local function scanInstance(instance)
+	local id = instance.Name
+
+	if id:match("^%d+$") then
+		return queueId(id)
+	end
+
+	-- Apple models are named by type, so look for an id attribute instead.
+	for name, value in pairs(instance:GetAttributes()) do
+		if tostring(name):lower():find("id") and tostring(value):match("^%d+$") then
+			return queueId(value)
+		end
+	end
+end
+
+---Resolve the apple instance held by a tracking table value.
+---@param value any
+---@return Instance?
+local function resolveInstance(value)
+	if typeof(value) == "Instance" then
+		return value
+	end
+
+	if type(value) ~= "table" then
+		return nil
+	end
+
+	local success, found = pcall(function()
+		for _, inner in next, value do
+			if typeof(inner) == "Instance" then
+				return inner
+			end
+		end
+	end)
+
+	return success and found or nil
+end
+
+---Check if a key of a tracking table looks like an apple id.
+---@param key any
+---@param container table
+---@return boolean
+local function isIdKey(key, container)
+	if type(key) == "string" then
+		return #key <= MAX_ID_LENGTH and key:match("^%d+$") ~= nil
+	end
+
+	-- Array indexes are not ids, sparse numeric keys are.
+	return type(key) == "number" and key % 1 == 0 and key > #container
+end
+
+---Find the live table the game uses to track apples (id to model).
+---@return table?, number
+local function findAppleTable()
+	local applesFolder = workspace:FindFirstChild("AutumnApples")
+	if not applesFolder then
+		return nil, 0
+	end
+
+	local best, bestMatches = nil, 0
+
+	for _, candidate in ipairs(getgc(true)) do
+		if type(candidate) ~= "table" or candidate == Orchard or candidate == Settings then
+			continue
+		end
+
+		local matches, visited = 0, 0
+
+		pcall(function()
+			for key, value in next, candidate do
+				visited += 1
+
+				if visited > 3000 then
+					break
+				end
+
+				if isIdKey(key, candidate) then
+					local instance = resolveInstance(value)
+
+					if instance and instance:IsDescendantOf(applesFolder) then
+						matches += 1
+					end
+				end
+			end
+		end)
+
+		if matches > bestMatches then
+			best, bestMatches = candidate, matches
+		end
+	end
+
+	return best, bestMatches
+end
+
+---Queue every live apple id from the tracking table.
+local function pullAppleTable()
+	if not appleTable then
+		return
+	end
+
+	local applesFolder = workspace:FindFirstChild("AutumnApples")
+
+	pcall(function()
+		for key, value in next, appleTable do
+			if not isIdKey(key, appleTable) then
+				continue
+			end
+
+			-- Skip stale entries whose apple model is gone.
+			local instance = resolveInstance(value)
+			if instance and applesFolder and not instance:IsDescendantOf(applesFolder) then
+				continue
+			end
+
+			queueId(key)
+		end
+	end)
+end
+
+---Run the one-time GC scan for the apple tracking table.
+local function scanForAppleTable()
+	appleScanTried = true
+	setStatus("Scanning GC for the apple table...")
+
+	local found, matches = findAppleTable()
+	appleTable = found
+
+	if found then
+		setStatus("Apple table found (" .. matches .. " apples).")
+		sampleLog("Apple table", found)
+	else
+		setStatus("Apple table not found.")
+	end
+end
+
+---Count pending apple ids.
+---@return number
+local function countPending()
+	local count = 0
+
+	for _ in pairs(Orchard.pending) do
+		count += 1
+	end
+
+	return count
+end
+
+---Refresh the orchard labels.
+local function refreshOrchard()
+	local labels = Orchard.labels
+
+	if not labels.collect then
+		return
+	end
+
+	labels.collect:SetText(string.format("Collected: %d | Pending: %d", Orchard.stats.collected, countPending()))
+	labels.rebirth:SetText(string.format("Rebirths: %d | Upgrade calls: %d", Orchard.stats.rebirths, Orchard.stats.upgradeCalls))
+
+	local waiting = Orchard.enabled.collect and Orchard.stats.collected == 0 and os.clock() - Orchard.stats.startedAt > 10
+
+	labels.hint:SetText(waiting and "No apple ids seen yet, check the console samples." or "OK")
+end
+
+---Start a named loop and cancel the previous one.
+---@param name string
+---@param loop function
+local function startLoop(name, loop)
+	Orchard.tokens[name] += 1
+
+	local token = Orchard.tokens[name]
+
+	task.spawn(function()
+		loop(function()
+			return Orchard.enabled[name] and Orchard.tokens[name] == token
+		end)
+	end)
+end
+
+---Warp the player to a zone part.
+---@param zoneName string
+local function warpToZone(zoneName)
+	local zones = workspace:FindFirstChild("Zones")
+	local zonePart = zones and zones:FindFirstChild(zoneName)
+	local root = getRoot()
+
+	if zonePart and root then
+		root.CFrame = zonePart.CFrame + Vector3.new(0, 4, 0)
+	end
+end
+
+---Collect queued apples in batches.
+---@param isActive function
+local function collectLoop(isActive)
+	while isActive() do
+		pullAppleTable()
+
+		-- Nothing arrived from events, so look for the game's own apple table once.
+		if not appleTable and not appleScanTried and Orchard.stats.collected == 0 and os.clock() - Orchard.stats.startedAt > 3 and countPending() == 0 then
+			task.spawn(scanForAppleTable)
+		end
+
+		local batch = {}
+
+		for id in pairs(Orchard.pending) do
+			table.insert(batch, id)
+
+			if #batch >= COLLECT_BATCH then
+				break
+			end
+		end
+
+		if #batch > 0 then
+			local success, result = pcall(function()
+				return collectRemote:InvokeServer(batch)
+			end)
+
+			sampleLog("Collect result", result)
+
+			for _, id in ipairs(batch) do
+				local attempts = (Orchard.pending[id] or 0) + 1
+				Orchard.pending[id] = nil
+
+				if success or attempts > MAX_COLLECT_ATTEMPTS then
+					Orchard.collectedAt[id] = os.clock()
+				else
+					Orchard.pending[id] = attempts
+				end
+			end
+
+			if success then
+				Orchard.stats.collected += #batch
+			end
+
+			refreshOrchard()
+		end
+
+		-- Forget old ids so the memory does not grow forever.
+		for id, timestamp in pairs(Orchard.collectedAt) do
+			if os.clock() - timestamp > COLLECT_MEMORY then
+				Orchard.collectedAt[id] = nil
+			end
+		end
+
+		task.wait(Settings.collectDelay)
+	end
+end
+
+---Start auto collecting apples from anywhere.
+local function startCollect()
+	if not collectRemote then
+		notify("Auto Apple Rune", "Collect remote not found.")
+		return
+	end
+
+	Orchard.stats.startedAt = os.clock()
+	appleScanTried = appleTable ~= nil
+
+	if Settings.warpApples then
+		warpToZone("AppleArea")
+	end
+
+	-- Ask the server for the current apples and read the format once.
+	if syncRemote then
+		task.spawn(function()
+			local success, result = pcall(function()
+				return syncRemote:InvokeServer()
+			end)
+
+			if success then
+				sampleLog("Sync", result)
+				scanValue(result, 0)
+			end
+		end)
+	end
+
+	-- Pick up apples that already exist in the workspace.
+	local applesFolder = workspace:FindFirstChild("AutumnApples")
+
+	if applesFolder then
+		for _, child in ipairs(applesFolder:GetChildren()) do
+			scanInstance(child)
+		end
+
+		sampleLog("AutumnApples children", #applesFolder:GetChildren())
+	end
+
+	startLoop("collect", collectLoop)
+end
+
+---Rebirth and buy rebirth upgrades on an interval.
+---@param isActive function
+local function rebirthLoop(isActive)
+	while isActive() do
+		local apples = getApples()
+		local ready = Settings.rebirthMinApples <= 0 or not apples or apples >= Settings.rebirthMinApples
+
+		if ready and rebirthRemote then
+			local success, result = pcall(function()
+				return rebirthRemote:InvokeServer()
+			end)
+
+			sampleLog("Rebirth", result)
+
+			if success and result ~= false and result ~= nil then
+				Orchard.stats.rebirths += 1
+			end
+		end
+
+		if rebirthUpgradeRemote then
+			for _, name in ipairs(Settings.rebirthUpgrades) do
+				pcall(function()
+					return rebirthUpgradeRemote:InvokeServer(name, false)
+				end)
+
+				task.wait(0.1)
+			end
+		end
+
+		refreshOrchard()
+
+		local deadline = os.clock() + Settings.rebirthInterval
+
+		while isActive() and os.clock() < deadline do
+			task.wait(0.25)
+		end
+	end
+end
+
+---Buy the selected apple upgrades on an interval.
+---@param isActive function
+local function upgradeLoop(isActive)
+	while isActive() do
+		for _, name in ipairs(Settings.upgrades) do
+			if not isActive() then
+				break
+			end
+
+			local success, result = pcall(function()
+				return upgradeRemote:InvokeServer(name, Settings.buyMax)
+			end)
+
+			sampleLog("Upgrade", result)
+
+			if success then
+				Orchard.stats.upgradeCalls += 1
+			end
+
+			task.wait(0.1)
+		end
+
+		refreshOrchard()
+		task.wait(Settings.upgradeInterval)
+	end
+end
+
+---Connect the apple events once.
+local function connectAppleEvents()
+	local function onAppleEvent(kind)
+		return function(...)
+			if not Orchard.enabled.collect then
+				return
+			end
+
+			local arguments = table.pack(...)
+			sampleLog(kind, arguments)
+
+			for index = 1, arguments.n do
+				scanValue(arguments[index], 0)
+			end
+		end
+	end
+
+	if updateEvent then
+		table.insert(Orchard.connections, updateEvent.OnClientEvent:Connect(onAppleEvent("Update event")))
+	end
+
+	if frenzyEvent then
+		table.insert(Orchard.connections, frenzyEvent.OnClientEvent:Connect(onAppleEvent("Frenzy event")))
+	end
+
+	local applesFolder = workspace:FindFirstChild("AutumnApples")
+
+	if applesFolder then
+		table.insert(Orchard.connections, applesFolder.DescendantAdded:Connect(function(instance)
+			if Orchard.enabled.collect and (instance:IsA("Model") or instance:IsA("BasePart")) then
+				scanInstance(instance)
+			end
+		end))
+	end
+end
+
 ---Build the interface.
 local function buildInterface()
 	local mythicalIndex = findMythicalIndex()
@@ -659,12 +1176,175 @@ local function buildInterface()
 		end,
 	})
 
+	local orchardPage = window:Page({ Name = "Orchard", Icon = getIcon("apple"), Columns = 2 })
+
+	local collectSection = orchardPage:Section({ Name = "Auto Collect", Description = "Apples go to you from anywhere", Icon = getIcon("apple"), Side = 1 })
+
+	collectSection:Toggle({
+		Name = "Auto Collect Apples",
+		Default = false,
+		Callback = function(state)
+			Orchard.enabled.collect = state
+
+			if state then
+				startCollect()
+			end
+		end,
+	})
+
+	collectSection:Slider({
+		Name = "Collect delay",
+		Flag = "CollectDelay",
+		Min = 0.05,
+		Max = 1,
+		Default = Settings.collectDelay,
+		Decimals = 0.01,
+		Suffix = "s",
+		Callback = function(value)
+			Settings.collectDelay = value
+		end,
+	})
+
+	collectSection:Toggle({
+		Name = "Warp to apple area on start",
+		Flag = "WarpApples",
+		Default = false,
+		Callback = function(state)
+			Settings.warpApples = state
+		end,
+	})
+
+	collectSection:Button({
+		Name = "Rescan apple table (GC)",
+		Icon = getIcon("refresh-cw"),
+		Callback = function()
+			task.spawn(scanForAppleTable)
+		end,
+	})
+
+	local statsOrchard = orchardPage:Section({ Name = "Orchard Status", Description = "Live status", Icon = getIcon("chart-column"), Side = 1 })
+
+	Orchard.labels.collect = statsOrchard:Label("Collected: 0 | Pending: 0")
+	Orchard.labels.rebirth = statsOrchard:Label("Rebirths: 0 | Upgrade calls: 0")
+	Orchard.labels.hint = statsOrchard:Label("OK")
+
+	local rebirthSection = orchardPage:Section({ Name = "Auto Rebirth", Description = "Rebirth and buy rebirth upgrades", Icon = getIcon("refresh-cw"), Side = 2 })
+
+	rebirthSection:Toggle({
+		Name = "Auto Rebirth",
+		Default = false,
+		Callback = function(state)
+			Orchard.enabled.rebirth = state
+
+			if state then
+				startLoop("rebirth", rebirthLoop)
+			end
+		end,
+	})
+
+	rebirthSection:Slider({
+		Name = "Rebirth interval",
+		Flag = "RebirthInterval",
+		Min = 1,
+		Max = 60,
+		Default = Settings.rebirthInterval,
+		Decimals = 1,
+		Suffix = "s",
+		Callback = function(value)
+			Settings.rebirthInterval = value
+		end,
+	})
+
+	rebirthSection:Textbox({
+		Name = "Min apples to rebirth (0 = always try)",
+		Flag = "RebirthMinApples",
+		Default = "0",
+		Placeholder = "0",
+		Numeric = true,
+		Finished = true,
+		Callback = function(text)
+			Settings.rebirthMinApples = tonumber(text) or 0
+		end,
+	})
+
+	rebirthSection:Dropdown({
+		Name = "Rebirth upgrades",
+		Flag = "RebirthUpgrades",
+		Items = REBIRTH_UPGRADES,
+		Default = REBIRTH_UPGRADES,
+		Multi = true,
+		Callback = function(value)
+			Settings.rebirthUpgrades = readSelection(value)
+		end,
+	})
+
+	local upgradeSection = orchardPage:Section({ Name = "Auto Upgrade", Description = "Buys apple upgrades", Icon = getIcon("sparkles"), Side = 2 })
+
+	upgradeSection:Toggle({
+		Name = "Auto Upgrade",
+		Default = false,
+		Callback = function(state)
+			Orchard.enabled.upgrade = state
+
+			if state then
+				if upgradeRemote then
+					startLoop("upgrade", upgradeLoop)
+				else
+					notify("Auto Apple Rune", "Upgrade remote not found.")
+				end
+			end
+		end,
+	})
+
+	upgradeSection:Dropdown({
+		Name = "Upgrades",
+		Flag = "AppleUpgrades",
+		Items = APPLE_UPGRADES,
+		Default = APPLE_UPGRADES,
+		Multi = true,
+		Callback = function(value)
+			Settings.upgrades = readSelection(value)
+		end,
+	})
+
+	upgradeSection:Slider({
+		Name = "Upgrade interval",
+		Flag = "UpgradeInterval",
+		Min = 0.2,
+		Max = 10,
+		Default = Settings.upgradeInterval,
+		Decimals = 0.1,
+		Suffix = "s",
+		Callback = function(value)
+			Settings.upgradeInterval = value
+		end,
+	})
+
+	upgradeSection:Toggle({
+		Name = "Buy max",
+		Flag = "BuyMax",
+		Default = true,
+		Callback = function(state)
+			Settings.buyMax = state
+		end,
+	})
+
 	uiLib:CreateSettingsPage(window)
 end
 
 ---Clean up everything this script created.
 function RuneRoller.detach()
 	RuneRoller.running = false
+
+	for name in pairs(Orchard.enabled) do
+		Orchard.enabled[name] = false
+	end
+
+	for _, connection in ipairs(Orchard.connections) do
+		pcall(connection.Disconnect, connection)
+	end
+
+	table.clear(Orchard.connections)
 
 	if uiLib then
 		pcall(uiLib.Unload, uiLib)
@@ -695,6 +1375,7 @@ local function initializeScript()
 	end)
 
 	log("Building interface... icons:", icons and "ok" or "missing", "| roll remote:", rollRemote and "ok" or "missing")
+	connectAppleEvents()
 	buildInterface()
 	notify("Auto Apple Rune", "Loaded.")
 	log("Ready.")
