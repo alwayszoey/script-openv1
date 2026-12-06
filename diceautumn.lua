@@ -69,6 +69,11 @@ local Orchard = {
 	tokens = { collect = 0, rebirth = 0, upgrade = 0 },
 	pending = {},
 	inbox = {},
+	idMap = {},
+	idKey = nil,
+	rejects = 0,
+	needsProximity = false,
+	useEvents = true,
 	collectedAt = {},
 	samples = {},
 	connections = {},
@@ -77,7 +82,7 @@ local Orchard = {
 }
 
 local Settings = { mode = MODE_UNTIL, amount = 1, delay = 0.3, antiAfk = true, warp = true, selected = {},
-	collectDelay = 0.4, batchSize = 5, warpApples = false, rebirthInterval = 5, rebirthMinApples = 0, rebirthUpgrades = table.clone(REBIRTH_UPGRADES),
+	collectDelay = 0.4, batchSize = 5, alwaysNear = false, warpApples = false, rebirthInterval = 5, rebirthMinApples = 0, rebirthUpgrades = table.clone(REBIRTH_UPGRADES),
 	upgradeInterval = 1, buyMax = true, upgrades = table.clone(APPLE_UPGRADES),
 }
 local uiLib = nil
@@ -645,11 +650,15 @@ end
 
 ---Queue an apple id for collection.
 ---@param id any
-local function queueId(id)
+local function queueId(id, instance)
 	id = tostring(id)
 
 	if #id > MAX_ID_LENGTH or not id:match("^%d+$") then
 		return
+	end
+
+	if instance then
+		Orchard.idMap[id] = instance
 	end
 
 	if Orchard.collectedAt[id] or Orchard.pending[id] then
@@ -695,21 +704,120 @@ local function scanValue(value, depth, state)
 	end
 end
 
+---Read an id value from an apple model using a source key ("attr:Name" or "child:Name").
+---@param instance Instance
+---@param key string
+---@return any
+local function readIdValue(instance, key)
+	local kind, name = key:match("^(%a+):(.+)$")
+
+	if kind == "attr" then
+		return instance:GetAttribute(name)
+	end
+
+	local child = instance:FindFirstChild(name)
+	return child and child:IsA("ValueBase") and child.Value or nil
+end
+
 ---Queue the id of an apple instance in the workspace.
 ---@param instance Instance
 local function scanInstance(instance)
-	local id = instance.Name
+	if Orchard.idKey then
+		local value = readIdValue(instance, Orchard.idKey)
 
-	if id:match("^%d+$") then
-		return queueId(id)
+		if value ~= nil then
+			queueId(value, instance)
+		end
+
+		return
 	end
 
-	-- Apple models are named by type, so look for an id attribute instead.
+	if instance.Name:match("^%d+$") then
+		return queueId(instance.Name, instance)
+	end
+
 	for name, value in pairs(instance:GetAttributes()) do
 		if tostring(name):lower():find("id") and tostring(value):match("^%d+$") then
-			return queueId(value)
+			return queueId(value, instance)
 		end
 	end
+end
+
+---Scan every apple model currently in the workspace folder.
+local function scanApplesFolder()
+	local folder = workspace:FindFirstChild("AutumnApples")
+
+	if not folder then
+		return
+	end
+
+	for _, child in ipairs(folder:GetChildren()) do
+		if child:IsA("Model") then
+			scanInstance(child)
+		end
+	end
+end
+
+---Find the attribute or value object that holds a unique numeric id on every apple.
+---@return string?
+local function discoverIdKey()
+	local folder = workspace:FindFirstChild("AutumnApples")
+
+	if not folder then
+		return nil
+	end
+
+	local seen, total = {}, 0
+
+	local function record(key, value)
+		local text = tostring(value)
+
+		if #text > MAX_ID_LENGTH or not text:match("^%d+$") then
+			return
+		end
+
+		local entry = seen[key] or { values = {}, count = 0, distinct = 0 }
+		seen[key] = entry
+		entry.count += 1
+
+		if not entry.values[text] then
+			entry.values[text] = true
+			entry.distinct += 1
+		end
+	end
+
+	for _, child in ipairs(folder:GetChildren()) do
+		if not child:IsA("Model") then
+			continue
+		end
+
+		total += 1
+
+		if total > 60 then
+			break
+		end
+
+		for name, value in pairs(child:GetAttributes()) do
+			record("attr:" .. name, value)
+		end
+
+		for _, valueObject in ipairs(child:GetChildren()) do
+			if valueObject:IsA("ValueBase") then
+				record("child:" .. valueObject.Name, valueObject.Value)
+			end
+		end
+	end
+
+	local best, bestCount = nil, 0
+
+	for key, entry in pairs(seen) do
+		-- A real id is on most apples and never repeats.
+		if entry.count >= math.max(total * 0.5, 1) and entry.distinct == entry.count and entry.count > bestCount then
+			best, bestCount = key, entry.count
+		end
+	end
+
+	return best
 end
 
 ---Resolve the apple instance held by a tracking table value.
@@ -811,7 +919,7 @@ local function pullAppleTable()
 				continue
 			end
 
-			queueId(key)
+			queueId(key, instance)
 		end
 	end)
 end
@@ -825,6 +933,7 @@ local function scanForAppleTable()
 	appleTable = found
 
 	if found then
+		Orchard.useEvents = false
 		setStatus("Apple table found (" .. matches .. " apples).")
 		sampleLog("Apple table", found)
 	else
@@ -855,9 +964,10 @@ local function refreshOrchard()
 	labels.collect:SetText(string.format("Collected: %d | Pending: %d", Orchard.stats.collected, countPending()))
 	labels.rebirth:SetText(string.format("Rebirths: %d | Upgrade calls: %d", Orchard.stats.rebirths, Orchard.stats.upgradeCalls))
 
+	local source = Orchard.idKey and ("attribute " .. Orchard.idKey) or (appleTable and "game table") or "events (unverified)"
 	local waiting = Orchard.enabled.collect and Orchard.stats.collected == 0 and os.clock() - Orchard.stats.startedAt > 10
 
-	labels.hint:SetText(waiting and "No apple ids seen yet, check the console samples." or "OK")
+	labels.hint:SetText((waiting and "No apples collected yet. " or "") .. "IDs: " .. source .. (Orchard.needsProximity and " | near mode" or ""))
 end
 
 ---Start a named loop and cancel the previous one.
@@ -887,26 +997,76 @@ local function warpToZone(zoneName)
 	end
 end
 
+---Print details about the apple models and id sources to the console.
+local function dumpAppleInfo()
+	local folder = workspace:FindFirstChild("AutumnApples")
+	local collectionService = game:GetService("CollectionService")
+
+	log("--- Apple info ---")
+	log("Folder:", folder and #folder:GetChildren() or "missing", "| idKey:", Orchard.idKey, "| table:", appleTable ~= nil, "| useEvents:", Orchard.useEvents)
+
+	if folder then
+		local shown = 0
+
+		for _, child in ipairs(folder:GetChildren()) do
+			if child:IsA("Model") and shown < 3 then
+				shown += 1
+
+				local childNames = {}
+
+				for _, inner in ipairs(child:GetChildren()) do
+					table.insert(childNames, inner.Name .. ":" .. inner.ClassName)
+				end
+
+				log("Apple", child.Name, "attributes:", simpleDump(child:GetAttributes(), 0))
+				log("  tags:", simpleDump(collectionService:GetTags(child), 0), "children:", table.concat(childNames, ", "))
+				log("  position:", tostring(child:GetPivot().Position))
+			end
+		end
+	end
+
+	if syncRemote then
+		local success, result = pcall(function()
+			return syncRemote:InvokeServer()
+		end)
+
+		log("Sync ok:", success)
+
+		if serializer then
+			serializer.print(result)
+		else
+			log(simpleDump(result, 0))
+		end
+	end
+end
+
 ---Collect queued apples in batches.
 ---@param isActive function
 local function collectLoop(isActive)
+	local lastFolderScan = 0
+
 	while isActive() do
 		pullAppleTable()
+
+		-- Newly spawned apples may get their id after they are parented.
+		if os.clock() - lastFolderScan > 1.5 then
+			lastFolderScan = os.clock()
+			scanApplesFolder()
+		end
 
 		local inbox = Orchard.inbox
 		Orchard.inbox = {}
 
-		for _, arguments in ipairs(inbox) do
-			for index = 1, arguments.n do
-				scanValue(arguments[index], 0)
+		-- Event payload ids are only used when no better id source exists.
+		if Orchard.useEvents then
+			for _, arguments in ipairs(inbox) do
+				for index = 1, arguments.n do
+					scanValue(arguments[index], 0)
+				end
 			end
 		end
 
-		-- Nothing arrived from events, so look for the game's own apple table once.
-		if not appleTable and not appleScanTried and Orchard.stats.collected == 0 and os.clock() - Orchard.stats.startedAt > 3 and countPending() == 0 then
-			task.spawn(scanForAppleTable)
-		end
-
+		local folder = workspace:FindFirstChild("AutumnApples")
 		local batch = {}
 
 		for id in pairs(Orchard.pending) do
@@ -918,34 +1078,82 @@ local function collectLoop(isActive)
 		end
 
 		if #batch > 0 then
+			-- Some servers only accept collects close to the apple.
+			if Settings.alwaysNear or Orchard.needsProximity then
+				local instance = Orchard.idMap[batch[1]]
+				local root = getRoot()
+
+				if instance and instance.Parent and root then
+					root.CFrame = CFrame.new(instance:GetPivot().Position + Vector3.new(0, 3, 0))
+				end
+			end
+
 			local success, result = pcall(function()
 				return collectRemote:InvokeServer(batch)
 			end)
 
 			sampleLog("Collect result", result)
 
+			-- Let the server remove collected apples before checking.
+			task.wait(0.25)
+
+			local known, gone = 0, 0
+
+			for _, id in ipairs(batch) do
+				local instance = Orchard.idMap[id]
+
+				if instance then
+					known += 1
+
+					if not folder or not instance:IsDescendantOf(folder) then
+						gone += 1
+					end
+				end
+			end
+
+			if success then
+				if known > 0 then
+					Orchard.stats.collected += gone
+					Orchard.rejects = gone == 0 and Orchard.rejects + 1 or 0
+
+					if Orchard.rejects >= 3 and not Orchard.needsProximity then
+						Orchard.needsProximity = true
+						table.clear(Orchard.collectedAt)
+						setStatus("Collects not taking effect, moving near apples.")
+					end
+				else
+					Orchard.stats.collected += #batch
+				end
+			end
+
 			for _, id in ipairs(batch) do
 				local attempts = (Orchard.pending[id] or 0) + 1
+				local instance = Orchard.idMap[id]
+				local stillThere = instance and folder and instance:IsDescendantOf(folder)
+
 				Orchard.pending[id] = nil
 
-				if success or attempts > MAX_COLLECT_ATTEMPTS then
+				-- Retry apples that are still there, up to the attempt limit.
+				if (success and not stillThere) or attempts > MAX_COLLECT_ATTEMPTS then
 					Orchard.collectedAt[id] = os.clock()
 				else
 					Orchard.pending[id] = attempts
 				end
 			end
 
-			if success then
-				Orchard.stats.collected += #batch
-			end
-
 			refreshOrchard()
 		end
 
-		-- Forget old ids so the memory does not grow forever.
+		-- Forget old ids and removed apples so the memory does not grow forever.
 		for id, timestamp in pairs(Orchard.collectedAt) do
 			if os.clock() - timestamp > COLLECT_MEMORY then
 				Orchard.collectedAt[id] = nil
+			end
+		end
+
+		for id, instance in pairs(Orchard.idMap) do
+			if not instance.Parent then
+				Orchard.idMap[id] = nil
 			end
 		end
 
@@ -961,13 +1169,30 @@ local function startCollect()
 	end
 
 	Orchard.stats.startedAt = os.clock()
-	appleScanTried = appleTable ~= nil
+	Orchard.rejects = 0
+	Orchard.needsProximity = false
+	Orchard.useEvents = true
 
 	if Settings.warpApples then
 		warpToZone("AppleArea")
 	end
 
-	-- Ask the server for the current apples and read the format once.
+	-- Prefer an id stored on the apple models themselves.
+	Orchard.idKey = discoverIdKey()
+
+	if Orchard.idKey then
+		Orchard.useEvents = false
+		log("ID source:", Orchard.idKey)
+	end
+
+	scanApplesFolder()
+
+	-- Otherwise look for the game's own apple table.
+	if not Orchard.idKey and not appleTable then
+		task.spawn(scanForAppleTable)
+	end
+
+	-- Read the sync format once for debugging.
 	if syncRemote then
 		task.spawn(function()
 			local success, result = pcall(function()
@@ -976,20 +1201,8 @@ local function startCollect()
 
 			if success then
 				sampleLog("Sync", result)
-				scanValue(result, 0)
 			end
 		end)
-	end
-
-	-- Pick up apples that already exist in the workspace.
-	local applesFolder = workspace:FindFirstChild("AutumnApples")
-
-	if applesFolder then
-		for _, child in ipairs(applesFolder:GetChildren()) do
-			scanInstance(child)
-		end
-
-		sampleLog("AutumnApples children", #applesFolder:GetChildren())
 	end
 
 	startLoop("collect", collectLoop)
@@ -1094,7 +1307,7 @@ local function connectAppleEvents()
 	if applesFolder then
 		table.insert(Orchard.connections, applesFolder.DescendantAdded:Connect(function(instance)
 			if Orchard.enabled.collect and instance:IsA("Model") then
-				scanInstance(instance)
+				task.delay(0.1, scanInstance, instance)
 			end
 		end))
 	end
@@ -1437,6 +1650,23 @@ local function buildInterface()
 		Default = false,
 		Callback = function(state)
 			Settings.warpApples = state
+		end,
+	})
+
+	collectSection:Toggle({
+		Name = "Always move near apples",
+		Flag = "AlwaysNear",
+		Default = false,
+		Callback = function(state)
+			Settings.alwaysNear = state
+		end,
+	})
+
+	collectSection:Button({
+		Name = "Dump apple info (console)",
+		Icon = getIcon("search"),
+		Callback = function()
+			task.spawn(dumpAppleInfo)
 		end,
 	})
 
