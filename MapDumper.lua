@@ -2,6 +2,10 @@
 
 -- Services.
 local playersService = game:GetService("Players")
+local runService = game:GetService("RunService")
+local userInputService = game:GetService("UserInputService")
+local httpService = game:GetService("HttpService")
+local collectionService = game:GetService("CollectionService")
 
 -- Constants.
 local SCRIPT_NAME = "RusherX"
@@ -9,6 +13,9 @@ local LIB_FILE = "UiLib.lua"   -- วางไฟล์ UiLib.lua ไว้ใ�
 local LIB_URL = "https://raw.githubusercontent.com/alwayszoey/script-openv1/refs/heads/main/Lib/rusherx.lua"
 local ICONS_URL = "https://raw.githubusercontent.com/alwayszoey/script-openv1/refs/heads/main/assets/dist/Icons.lua"
 local ICONS_CACHE = "RusherX_IconsCache.lua"
+local API_DUMP_URL = "https://raw.githubusercontent.com/MaximumADHD/Roblox-Client-Tracker/roblox/API-Dump.json"
+local API_DUMP_CACHE = "RusherX_ApiDump.json"
+local DATA2CODE_URL = "https://raw.githubusercontent.com/Awakenchan/GcViewerV2/refs/heads/main/Utility/Data2Code%40Amity.lua"
 local WINDOW_ICON = "0"        -- "0" = ไม่มีโลโก้ (ใส่เลข asset id เองได้)
 local NOTIFY_ICON = "0"        -- ไม่มีโลโก้ในแจ้งเตือน
 local ALL_SERVICES = "[All Services - Full Dump]"
@@ -22,6 +29,9 @@ local localPlayer = playersService.LocalPlayer or playersService.PlayerAdded:Wai
 -- ปิดหน้าต่างเก่าถ้ารันสคริปต์ซ้ำ
 if env.UiLib and env.UiLib.Unload then
 	pcall(function() env.UiLib:Unload() end)
+end
+if env.RusherXExplorer and env.RusherXExplorer.destroy then
+	pcall(env.RusherXExplorer.destroy)
 end
 env.RusherXGen = (env.RusherXGen or 0) + 1
 local myGen = env.RusherXGen
@@ -58,6 +68,7 @@ local IconMap = {
 	["zap"] = "130551565616516",
 	["activity"] = "94212016861936",
 	["bug"] = "83626408925438",
+	["scan-search"] = "80009010551347",
 }
 
 local USE_ICON_LIBRARY = false -- true = โหลดชุดไอคอนเพิ่มจาก Icons.lua
@@ -85,7 +96,7 @@ local function icon(name) return IconMap[name] end
 local Loc = {
 	EN = {
 		Sub = "Dump Toolkit",
-		Tab1 = "Script Toolkit", Tab2 = "Remote Dumper", Tab3 = "Dump Explorer",
+		Tab1 = "Script Toolkit", Tab2 = "Remote Dumper", Tab3 = "Dump Explorer", Tab4 = "Object Explorer",
 		Decompile = "Decompile ModuleScripts", Master = "Execute Master Dump (.txt)",
 		DumpRemotes = "Dump All Remotes (.txt)", EnableSpy = "Enable Remote Spy",
 		SaveSpy = "Save Spied Logs (.txt)", ClearSpy = "Clear Captured Logs",
@@ -99,10 +110,23 @@ local Loc = {
 		LCurrent = "Current", LFile = "File", LDumped = "Dumped", LNone = "none yet",
 		LRemotes = "Remotes", LModules = "Modules", LPrompts = "Prompts", LDecompiled = "Decompiled",
 		LInstances = "Instances", LCalls = "Captured calls",
+		ExSection = "Explorer", ExShow = "Show Explorer Window", ExPick = "Pick Object (click in game)",
+		ExRefresh = "Refresh Tree", ExLive = "Live Tree", ExHow = "How to Use",
+		ExHowText = "Turn on Pick, then click any object in the game. Press ` to toggle the window.",
+		ExSearch = "Search name or class", ExNodes = "nodes", ExNoSelection = "Select an object to inspect",
+		ExNoAttributes = "No attributes", ExNotScript = "Not a script", ExDecompiling = "Decompiling...",
+		ExCopySource = "Copy source", ExNoLog = "No log entries yet", ExEnableSpy = "Enable Remote Spy to capture calls",
+		ExNoTarget = "No valid target", ExPickOn = "Pick mode on - click an object", ExPickOff = "Pick mode off",
+		ExProps = "Properties", ExAttrs = "Attributes", ExSource = "Source", ExLog = "Log",
+		ExTeleport = "Teleport", ExView = "View", ExHighlight = "Highlight", ExCopyPath = "Copy Path", ExMore = "More",
+		ExCopied = "Copied", ExViewOn = "Viewing object", ExViewOff = "View reset", ExHlOn = "Highlight on", ExHlOff = "Highlight off",
+		ExMenuCopyName = "Copy Name", ExMenuCopyClass = "Copy ClassName", ExMenuParent = "Select Parent", ExMenuClone = "Clone",
+		ExMenuDestroy = "Destroy", ExMenuFire = "Fire Remote (no args)", ExMenuTrigger = "Click / Touch / Prompt",
+		ExMenuCopySource = "Copy Source", ExHint = "↑↓ move   ←→ fold   Ctrl+C path",
 	},
 	TH = {
 		Sub = "ชุดเครื่องมือดัมพ์",
-		Tab1 = "ชุดเครื่องมือสคริปต์", Tab2 = "ตัวดึงรีโมท", Tab3 = "สำรวจโครงสร้างข้อมูล",
+		Tab1 = "ชุดเครื่องมือสคริปต์", Tab2 = "ตัวดึงรีโมท", Tab3 = "สำรวจโครงสร้างข้อมูล", Tab4 = "สำรวจวัตถุ",
 		Decompile = "ถอดรหัส ModuleScripts", Master = "รันมาสเตอร์ดัมพ์ (.txt)",
 		DumpRemotes = "ดัมพ์รีโมททั้งหมด (.txt)", EnableSpy = "เปิดใช้งานตัวดักจับรีโมท",
 		SaveSpy = "บันทึกประวัติสปาย (.txt)", ClearSpy = "ล้างประวัติที่บันทึก",
@@ -116,6 +140,19 @@ local Loc = {
 		LCurrent = "ตอนนี้", LFile = "ไฟล์", LDumped = "ดัมพ์แล้ว", LNone = "ยังไม่มี",
 		LRemotes = "รีโมท", LModules = "โมดูล", LPrompts = "พรอมต์", LDecompiled = "ถอดรหัสแล้ว",
 		LInstances = "อินสแตนซ์", LCalls = "คำเรียกที่บันทึก",
+		ExSection = "เอ็กซ์พลอเรอร์", ExShow = "แสดงหน้าต่างสำรวจ", ExPick = "เลือกวัตถุ (คลิกในเกม)",
+		ExRefresh = "รีเฟรชต้นไม้", ExLive = "อัปเดตสด", ExHow = "วิธีใช้",
+		ExHowText = "เปิด Pick แล้วคลิกวัตถุในเกม กดปุ่ม ` เพื่อเปิด/ปิดหน้าต่าง",
+		ExSearch = "ค้นหาชื่อหรือคลาส", ExNodes = "รายการ", ExNoSelection = "เลือกวัตถุเพื่อดูรายละเอียด",
+		ExNoAttributes = "ไม่มี Attributes", ExNotScript = "ไม่ใช่สคริปต์", ExDecompiling = "กำลังถอดรหัส...",
+		ExCopySource = "คัดลอกซอร์ส", ExNoLog = "ยังไม่มีบันทึก", ExEnableSpy = "เปิดตัวดักจับรีโมทเพื่อดูคำเรียก",
+		ExNoTarget = "ไม่มีเป้าหมายที่ใช้ได้", ExPickOn = "เปิดโหมดเลือก - คลิกวัตถุ", ExPickOff = "ปิดโหมดเลือก",
+		ExProps = "Properties", ExAttrs = "Attributes", ExSource = "Source", ExLog = "Log",
+		ExTeleport = "วาร์ป", ExView = "ดู", ExHighlight = "ไฮไลท์", ExCopyPath = "คัดลอกพาธ", ExMore = "เพิ่มเติม",
+		ExCopied = "คัดลอกแล้ว", ExViewOn = "กำลังดูวัตถุ", ExViewOff = "รีเซ็ตมุมมองแล้ว", ExHlOn = "เปิดไฮไลท์", ExHlOff = "ปิดไฮไลท์",
+		ExMenuCopyName = "คัดลอกชื่อ", ExMenuCopyClass = "คัดลอก ClassName", ExMenuParent = "เลือก Parent", ExMenuClone = "โคลน",
+		ExMenuDestroy = "ลบ", ExMenuFire = "ยิงรีโมท (ไม่มี args)", ExMenuTrigger = "คลิก / สัมผัส / พรอมต์",
+		ExMenuCopySource = "คัดลอกซอร์ส", ExHint = "↑↓ เลื่อน   ←→ พับ   Ctrl+C พาธ",
 	},
 }
 local currentLang = (env.RusherXLanguage or _G.RusherXLanguage) == "TH" and "TH" or "EN"
@@ -438,6 +475,1455 @@ local function finishSave(panel, fileName, content)
 end
 
 ----------------------------------------------------------------------
+-- Object Explorer (Dex-style): tree, search, filters, properties, source, log, pick
+----------------------------------------------------------------------
+local EX = {
+	bg = Color3.fromRGB(9, 13, 23),
+	panel = Color3.fromRGB(13, 19, 33),
+	field = Color3.fromRGB(19, 27, 46),
+	selected = Color3.fromRGB(20, 46, 80),
+	stroke = Color3.fromRGB(34, 46, 74),
+	text = Color3.fromRGB(226, 232, 244),
+	dim = Color3.fromRGB(122, 134, 158),
+	accent = Color3.fromRGB(24, 150, 255),
+	good = Color3.fromRGB(94, 224, 190),
+	link = Color3.fromRGB(125, 165, 255),
+	iconTint = Color3.fromRGB(150, 172, 210),
+}
+
+local EX_ICONS = {
+	["chevron-right"] = "rbxassetid://92473583511724", ["chevron-down"] = "rbxassetid://134243273101015",
+	["search"] = "rbxassetid://121018724060431", ["x"] = "rbxassetid://110786993356448",
+	["copy"] = "rbxassetid://78979572434545", ["folder"] = "rbxassetid://80846616596607",
+	["file-code"] = "rbxassetid://130978036895504", ["puzzle"] = "rbxassetid://136837798892463",
+	["boxes"] = "rbxassetid://136372617578355", ["box"] = "rbxassetid://101768155599700",
+	["zap"] = "rbxassetid://130551565616516", ["phone-call"] = "rbxassetid://70555587592860",
+	["link"] = "rbxassetid://131607023382430", ["person-standing"] = "rbxassetid://125020872044147",
+	["camera"] = "rbxassetid://79950339943067", ["volume-2"] = "rbxassetid://89344380902620",
+	["lightbulb"] = "rbxassetid://103871245626488", ["hash"] = "rbxassetid://82890331678520",
+	["layout-template"] = "rbxassetid://115564446417985", ["app-window"] = "rbxassetid://93142176757189",
+	["user"] = "rbxassetid://81589895647169", ["wrench"] = "rbxassetid://112148279212860",
+	["play"] = "rbxassetid://135609604299893", ["mouse-pointer-click"] = "rbxassetid://107150227368485",
+	["crosshair"] = "rbxassetid://134242818164054", ["image"] = "rbxassetid://112751259236831",
+	["server"] = "rbxassetid://92188766517878", ["circle"] = "rbxassetid://130359823580534",
+	["ellipsis"] = "rbxassetid://140019550645825", ["eye"] = "rbxassetid://100033680381365",
+	["map-pin"] = "rbxassetid://84279202219901", ["scan-search"] = "rbxassetid://80009010551347",
+}
+
+-- ClassName -> icon, checked in order with IsA.
+local EX_ICON_RULES = {
+	{ "RemoteEvent", "zap" }, { "UnreliableRemoteEvent", "zap" }, { "RemoteFunction", "phone-call" },
+	{ "BindableEvent", "link" }, { "BindableFunction", "link" },
+	{ "ModuleScript", "puzzle" }, { "LuaSourceContainer", "file-code" },
+	{ "Model", "boxes" }, { "Folder", "folder" }, { "BasePart", "box" },
+	{ "Humanoid", "person-standing" }, { "Camera", "camera" }, { "Sound", "volume-2" },
+	{ "Light", "lightbulb" }, { "ValueBase", "hash" }, { "GuiObject", "layout-template" },
+	{ "LayerCollector", "app-window" }, { "Player", "user" }, { "Tool", "wrench" },
+	{ "Animation", "play" }, { "ClickDetector", "mouse-pointer-click" },
+	{ "ProximityPrompt", "mouse-pointer-click" }, { "Attachment", "crosshair" },
+	{ "Decal", "image" }, { "Texture", "image" },
+}
+
+local EX_FILTERS = {
+	Parts = function(inst) return inst:IsA("BasePart") end,
+	Models = function(inst) return inst:IsA("Model") end,
+	Scripts = function(inst) return inst:IsA("LuaSourceContainer") end,
+	Remotes = function(inst) return isRemote(inst) end,
+	GUI = function(inst) return inst:IsA("GuiObject") or inst:IsA("LayerCollector") end,
+}
+
+local EX_PRIORITY = { Name = 1, ClassName = 2, Parent = 3, Archivable = 4 }
+local EX_EDITABLE = {
+	boolean = true, number = true, string = true, Vector3 = true, Vector2 = true, Color3 = true,
+	UDim2 = true, UDim = true, CFrame = true, EnumItem = true, BrickColor = true,
+}
+
+-- Used only when the Roblox API dump could not be loaded.
+local EX_FALLBACK_PROPS = {
+	{ "Instance", { "Name", "ClassName", "Parent", "Archivable" } },
+	{ "BasePart", { "Position", "Size", "CFrame", "Orientation", "Color", "Material", "Transparency", "Reflectance", "Anchored", "CanCollide", "CanTouch", "CanQuery", "Massless", "CastShadow" } },
+	{ "MeshPart", { "MeshId", "TextureID" } },
+	{ "Model", { "PrimaryPart", "WorldPivot" } },
+	{ "Humanoid", { "Health", "MaxHealth", "WalkSpeed", "JumpPower", "JumpHeight", "HipHeight", "DisplayName" } },
+	{ "GuiObject", { "Visible", "Position", "Size", "AnchorPoint", "BackgroundColor3", "BackgroundTransparency", "ZIndex", "LayoutOrder" } },
+	{ "TextLabel", { "Text", "TextColor3", "TextSize", "Font" } },
+	{ "TextButton", { "Text", "TextColor3", "TextSize", "Font" } },
+	{ "TextBox", { "Text", "PlaceholderText", "TextColor3", "TextSize", "Font" } },
+	{ "ValueBase", { "Value" } },
+	{ "Sound", { "SoundId", "Volume", "Playing", "Looped", "TimePosition" } },
+	{ "Light", { "Brightness", "Color", "Range", "Enabled" } },
+	{ "ProximityPrompt", { "ActionText", "ObjectText", "HoldDuration", "MaxActivationDistance", "Enabled", "RequiresLineOfSight" } },
+	{ "ClickDetector", { "MaxActivationDistance" } },
+	{ "BaseScript", { "Disabled", "RunContext" } },
+}
+
+local apiClasses = nil
+local propertyCache = {}
+local data2code = nil
+
+local function make(className, props, parent)
+	local object = Instance.new(className)
+	if object:IsA("GuiObject") then object.BorderSizePixel = 0 end
+	if object:IsA("GuiButton") then object.AutoButtonColor = false end
+	if object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox") then
+		object.Font = Enum.Font.Gotham
+		object.TextSize = 12
+		object.TextColor3 = EX.text
+	end
+	if className == "TextLabel" or className == "ImageLabel" then object.BackgroundTransparency = 1 end
+	for key, value in pairs(props) do object[key] = value end
+	object.Parent = parent
+	return object
+end
+
+local function round(object, radius)
+	return make("UICorner", { CornerRadius = UDim.new(0, radius or 6) }, object)
+end
+
+local function outline(object)
+	return make("UIStroke", { Color = EX.stroke, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, object)
+end
+
+-- Data2Code gives readable, paste-runnable output for complex values.
+local function loadData2Code()
+	if data2code or not request then return end
+	pcall(function()
+		local response = request({ Url = DATA2CODE_URL, Method = "GET" })
+		local class = loadstring(response.Body)()
+		if type(class) == "table" and class.Convert then data2code = class end
+	end)
+end
+
+local function serialize(value, pretty)
+	if data2code then
+		local ok, result = pcall(data2code.Convert, value, pretty and true or false)
+		if ok and type(result) == "string" then return result end
+	end
+	return serializeValue(value)
+end
+
+local function fmtNum(n)
+	if n ~= n then return "nan" end
+	if n == math.huge then return "inf" end
+	if n == -math.huge then return "-inf" end
+	if n % 1 == 0 and math.abs(n) < 1e15 then return string.format("%d", n) end
+	local s = string.format("%.3f", n)
+	s = s:gsub("0+$", "")
+	s = s:gsub("%.$", "")
+	return s
+end
+
+local function formatValue(value)
+	local valueType = typeof(value)
+	if valueType == "number" then return fmtNum(value) end
+	if valueType == "string" then return (value:gsub("[\r\n]+", " ")) end
+	if valueType == "boolean" then return tostring(value) end
+	if valueType == "nil" then return "nil" end
+	if valueType == "EnumItem" or valueType == "BrickColor" then return value.Name end
+	if valueType == "Instance" then return value.Name end
+	if valueType == "Vector3" then return fmtNum(value.X) .. ", " .. fmtNum(value.Y) .. ", " .. fmtNum(value.Z) end
+	if valueType == "Vector2" then return fmtNum(value.X) .. ", " .. fmtNum(value.Y) end
+	if valueType == "UDim" then return fmtNum(value.Scale) .. ", " .. fmtNum(value.Offset) end
+	if valueType == "UDim2" then
+		return fmtNum(value.X.Scale) .. ", " .. fmtNum(value.X.Offset) .. ", " .. fmtNum(value.Y.Scale) .. ", " .. fmtNum(value.Y.Offset)
+	end
+	if valueType == "Color3" then
+		return math.floor(value.R * 255 + 0.5) .. ", " .. math.floor(value.G * 255 + 0.5) .. ", " .. math.floor(value.B * 255 + 0.5)
+	end
+	if valueType == "CFrame" then
+		local p = value.Position
+		return fmtNum(p.X) .. ", " .. fmtNum(p.Y) .. ", " .. fmtNum(p.Z)
+	end
+	return (serialize(value, false):gsub("%s+", " "))
+end
+
+local function valueColor(valueType)
+	if valueType == "string" then return EX.good end
+	if valueType == "Instance" or valueType == "EnumItem" then return EX.link end
+	if valueType == "nil" then return EX.dim end
+	return EX.text
+end
+
+local function parseNumbers(text, count)
+	local numbers = {}
+	for token in text:gmatch("[^,%s]+") do
+		local number = tonumber(token)
+		if not number then return nil end
+		numbers[#numbers + 1] = number
+	end
+	if #numbers ~= count then return nil end
+	return numbers
+end
+
+-- Returns nil when the text cannot be parsed for the given type.
+local function parseValue(valueType, text, old)
+	if valueType == "string" then return text end
+	if valueType == "number" then return tonumber(text) end
+	if valueType == "Vector3" then
+		local n = parseNumbers(text, 3)
+		return n and Vector3.new(n[1], n[2], n[3])
+	elseif valueType == "Vector2" then
+		local n = parseNumbers(text, 2)
+		return n and Vector2.new(n[1], n[2])
+	elseif valueType == "UDim" then
+		local n = parseNumbers(text, 2)
+		return n and UDim.new(n[1], n[2])
+	elseif valueType == "UDim2" then
+		local n = parseNumbers(text, 4)
+		return n and UDim2.new(n[1], n[2], n[3], n[4])
+	elseif valueType == "Color3" then
+		local n = parseNumbers(text, 3)
+		return n and Color3.fromRGB(n[1], n[2], n[3])
+	elseif valueType == "CFrame" then
+		local n = parseNumbers(text, 3)
+		return n and (CFrame.new(n[1], n[2], n[3]) * old.Rotation)
+	elseif valueType == "EnumItem" then
+		local ok, item = pcall(function() return old.EnumType[text] end)
+		return ok and item or nil
+	elseif valueType == "BrickColor" then
+		local ok, color = pcall(BrickColor.new, text)
+		return ok and color or nil
+	end
+	return nil
+end
+
+-- Roblox API dump (cached on disk) gives the full property list per class.
+local function loadApiDump()
+	if apiClasses then return end
+	local body
+	if isfile and readfile and isfile(API_DUMP_CACHE) then
+		local ok, data = pcall(readfile, API_DUMP_CACHE)
+		body = ok and data or nil
+	end
+	if not body and request then
+		local ok, response = pcall(request, { Url = API_DUMP_URL, Method = "GET" })
+		body = ok and response and response.Success and response.Body or nil
+		if body and writefile then pcall(writefile, API_DUMP_CACHE, body) end
+	end
+	if not body then return end
+
+	local ok, decoded = pcall(httpService.JSONDecode, httpService, body)
+	if not ok or type(decoded) ~= "table" or type(decoded.Classes) ~= "table" then return end
+
+	local classes = {}
+	for _, class in ipairs(decoded.Classes) do
+		local props = {}
+		for _, member in ipairs(class.Members or {}) do
+			if member.MemberType == "Property" then
+				local tags = member.Tags or {}
+				local security = member.Security
+				local readSecurity = type(security) == "table" and security.Read or security
+				local writeSecurity = type(security) == "table" and security.Write or security
+				local hidden = table.find(tags, "NotScriptable") or table.find(tags, "Deprecated") or table.find(tags, "Hidden")
+				if readSecurity == "None" and not hidden then
+					props[#props + 1] = {
+						name = member.Name,
+						category = member.Category or "Data",
+						writable = writeSecurity == "None" and not table.find(tags, "ReadOnly"),
+					}
+				end
+			end
+		end
+		classes[class.Name] = { super = class.Superclass, props = props }
+	end
+	apiClasses = classes
+end
+
+local function getPropertyDefs(inst)
+	local className = inst.ClassName
+	if propertyCache[className] then return propertyCache[className] end
+
+	local defs, seen = {}, {}
+	if apiClasses then
+		local current = className
+		local chain = {}
+		while current and apiClasses[current] do
+			table.insert(chain, 1, apiClasses[current].props)
+			current = apiClasses[current].super
+		end
+		for _, props in ipairs(chain) do
+			for _, def in ipairs(props) do
+				if not seen[def.name] then
+					seen[def.name] = true
+					defs[#defs + 1] = def
+				end
+			end
+		end
+	else
+		for _, entry in ipairs(EX_FALLBACK_PROPS) do
+			if inst:IsA(entry[1]) then
+				for _, name in ipairs(entry[2]) do
+					if not seen[name] then
+						seen[name] = true
+						defs[#defs + 1] = { name = name, category = "Data", writable = name ~= "ClassName" }
+					end
+				end
+			end
+		end
+	end
+
+	table.sort(defs, function(a, b)
+		local categoryA = a.category == "Data" and "" or a.category
+		local categoryB = b.category == "Data" and "" or b.category
+		if categoryA ~= categoryB then return categoryA < categoryB end
+		local priorityA, priorityB = EX_PRIORITY[a.name] or 99, EX_PRIORITY[b.name] or 99
+		if priorityA ~= priorityB then return priorityA < priorityB end
+		return a.name < b.name
+	end)
+
+	propertyCache[className] = defs
+	return defs
+end
+
+local classIconCache = {}
+local function classIcon(inst)
+	if inst.Parent == game then return EX_ICONS["server"] end
+	local className = inst.ClassName
+	local cached = classIconCache[className]
+	if cached then return cached end
+	local result = EX_ICONS["circle"]
+	for _, rule in ipairs(EX_ICON_RULES) do
+		local ok, matched = pcall(inst.IsA, inst, rule[1])
+		if ok and matched then
+			result = EX_ICONS[rule[2]]
+			break
+		end
+	end
+	classIconCache[className] = result
+	return result
+end
+
+local function createExplorer()
+	local ex = { onVisibility = nil }
+	local alive = true
+	local conns = {}
+
+	local function bind(signal, callback)
+		local connection = signal:Connect(callback)
+		conns[#conns + 1] = connection
+		return connection
+	end
+
+	-- State.
+	local ROW_H = 22
+	local selected = nil
+	local activeTab = "Properties"
+	local filterName = "All"
+	local suppressSearch, lastType = false, 0
+	local searchToken, renderToken = 0, 0
+	local picking, live = false, false
+	local shown, visible, results = {}, {}, {}
+	local liveRows, logLines, logDirty = {}, {}, false
+	local highlights, dirty, liveConns = {}, {}, {}
+	local selectedConn, viewing = nil, nil
+	local lastClick = { inst = nil, time = 0 }
+	local pool = {}
+	local nodeOf = {}
+	local rootNode = { inst = game, depth = -1, expanded = true }
+	nodeOf[game] = rootNode
+
+	-- Forward declarations.
+	local selectInstance, relayout, renderRows, revealInstance, renderDetails
+	local toggleNode, clearSearch, runSearch, styleChips, buildChildren, scrollToInstance
+
+	----------------------------------------------------------------
+	-- GUI skeleton
+	----------------------------------------------------------------
+	local okHui, hui = pcall(function() return gethui() end)
+	local gui = make("ScreenGui", {
+		Name = "RusherXExplorer", ResetOnSpawn = false, DisplayOrder = 999, IgnoreGuiInset = true,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	}, okHui and hui or game:GetService("CoreGui"))
+
+	local main = make("Frame", {
+		Name = "Main", Size = UDim2.fromOffset(800, 540), Position = UDim2.new(0.5, 0, 0.5, 0),
+		AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = EX.bg, Visible = false, Active = true,
+	}, gui)
+	round(main, 8)
+	outline(main)
+
+	local camera = workspace.CurrentCamera
+	local viewport = camera and camera.ViewportSize or Vector2.new(1280, 720)
+	make("UIScale", { Scale = math.clamp(math.min(viewport.X / 840, viewport.Y / 580), 0.5, 1) }, main)
+
+	local strip = make("Frame", { Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1 }, main)
+	make("TextLabel", {
+		Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -50, 1, 0), Text = "Explorer",
+		Font = Enum.Font.GothamBold, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
+	}, strip)
+	local closeButton = make("ImageButton", {
+		Position = UDim2.new(1, -28, 0, 5), Size = UDim2.fromOffset(20, 20), BackgroundTransparency = 1,
+		Image = EX_ICONS["x"], ImageColor3 = EX.dim,
+	}, strip)
+
+	-- Left column: search, filter chips, tree.
+	local searchHolder = make("Frame", {
+		Position = UDim2.fromOffset(8, 38), Size = UDim2.fromOffset(280, 28), BackgroundColor3 = EX.field,
+	}, main)
+	round(searchHolder, 6)
+	make("ImageLabel", {
+		Position = UDim2.fromOffset(8, 7), Size = UDim2.fromOffset(14, 14), Image = EX_ICONS["search"], ImageColor3 = EX.dim,
+	}, searchHolder)
+	local searchBox = make("TextBox", {
+		Position = UDim2.fromOffset(30, 0), Size = UDim2.new(1, -36, 1, 0), BackgroundTransparency = 1, Text = "",
+		PlaceholderText = L("ExSearch"), PlaceholderColor3 = EX.dim, ClearTextOnFocus = false,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, searchHolder)
+
+	local chipBar = make("ScrollingFrame", {
+		Position = UDim2.fromOffset(8, 72), Size = UDim2.fromOffset(280, 24), BackgroundTransparency = 1,
+		ScrollBarThickness = 0, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.X,
+		ScrollingDirection = Enum.ScrollingDirection.X,
+	}, main)
+	make("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder,
+	}, chipBar)
+
+	local chipButtons = {}
+	for index, name in ipairs({ "All", "Parts", "Models", "Scripts", "Remotes", "GUI" }) do
+		local chip = make("TextButton", {
+			LayoutOrder = index, AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.new(0, 0, 1, 0),
+			BackgroundColor3 = EX.field, Text = name, TextSize = 11,
+		}, chipBar)
+		round(chip, 5)
+		make("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, chip)
+		chipButtons[name] = chip
+		bind(chip.MouseButton1Click, function()
+			filterName = name
+			styleChips()
+			runSearch()
+		end)
+	end
+
+	function styleChips()
+		for name, chip in pairs(chipButtons) do
+			local active = name == filterName
+			chip.BackgroundColor3 = active and EX.accent or EX.field
+			chip.TextColor3 = active and Color3.new(1, 1, 1) or EX.dim
+		end
+	end
+	styleChips()
+
+	local treeScroll = make("ScrollingFrame", {
+		Position = UDim2.fromOffset(8, 102), Size = UDim2.fromOffset(280, 410), BackgroundTransparency = 1,
+		ScrollBarThickness = 3, ScrollBarImageColor3 = EX.stroke, CanvasSize = UDim2.new(),
+		ScrollingDirection = Enum.ScrollingDirection.Y, ClipsDescendants = true,
+	}, main)
+
+	local statusLeft = make("TextLabel", {
+		Position = UDim2.fromOffset(10, 516), Size = UDim2.fromOffset(200, 18), TextColor3 = EX.dim, TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Left, Text = "",
+	}, main)
+	make("TextLabel", {
+		Position = UDim2.fromOffset(296, 516), Size = UDim2.fromOffset(496, 18), TextColor3 = EX.dim, TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Right, Text = L("ExHint"),
+	}, main)
+
+	-- Right column: header, tabs, content, actions.
+	local rightX, rightW = 296, 496
+	local breadcrumb = make("TextLabel", {
+		Position = UDim2.fromOffset(rightX, 38), Size = UDim2.fromOffset(rightW, 16), TextColor3 = EX.dim, TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Text = "Explorer",
+	}, main)
+	local headerIcon = make("ImageLabel", {
+		Position = UDim2.fromOffset(rightX, 60), Size = UDim2.fromOffset(22, 22), ImageColor3 = EX.accent,
+	}, main)
+	local nameLabel = make("TextLabel", {
+		Position = UDim2.fromOffset(rightX + 30, 58), Size = UDim2.fromOffset(rightW - 80, 26), Font = Enum.Font.GothamBold,
+		TextSize = 18, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Text = "-",
+	}, main)
+	local classLabel = make("TextLabel", {
+		Position = UDim2.fromOffset(rightX, 86), Size = UDim2.fromOffset(rightW - 50, 14), TextColor3 = EX.dim, TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Left, Text = "",
+	}, main)
+	local pathLabel = make("TextLabel", {
+		Position = UDim2.fromOffset(rightX, 102), Size = UDim2.fromOffset(rightW - 50, 14), TextColor3 = EX.dim, TextSize = 10,
+		Font = Enum.Font.Code, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Text = "",
+	}, main)
+	local copyButton = make("TextButton", {
+		Position = UDim2.fromOffset(rightX + rightW - 36, 60), Size = UDim2.fromOffset(32, 32), BackgroundColor3 = EX.field, Text = "",
+	}, main)
+	round(copyButton, 6)
+	make("ImageLabel", {
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(16, 16),
+		Image = EX_ICONS["copy"], ImageColor3 = EX.dim,
+	}, copyButton)
+
+	local tabBar = make("Frame", {
+		Position = UDim2.fromOffset(rightX, 124), Size = UDim2.fromOffset(rightW, 26), BackgroundTransparency = 1,
+	}, main)
+	make("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder,
+	}, tabBar)
+
+	local tabButtons = {}
+	local function styleTabs()
+		for name, button in pairs(tabButtons) do
+			local active = name == activeTab
+			button.BackgroundColor3 = active and EX.accent or EX.field
+			button.TextColor3 = active and Color3.new(1, 1, 1) or EX.dim
+		end
+	end
+	for index, tab in ipairs({ { "Properties", "ExProps" }, { "Attributes", "ExAttrs" }, { "Source", "ExSource" }, { "Log", "ExLog" } }) do
+		local button = make("TextButton", {
+			LayoutOrder = index, AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.new(0, 0, 1, 0),
+			BackgroundColor3 = EX.field, Text = L(tab[2]),
+		}, tabBar)
+		round(button, 6)
+		make("UIPadding", { PaddingLeft = UDim.new(0, 14), PaddingRight = UDim.new(0, 14) }, button)
+		tabButtons[tab[1]] = button
+		bind(button.MouseButton1Click, function()
+			activeTab = tab[1]
+			styleTabs()
+			renderDetails()
+		end)
+	end
+	styleTabs()
+
+	local contentScroll = make("ScrollingFrame", {
+		Position = UDim2.fromOffset(rightX, 156), Size = UDim2.fromOffset(rightW, 312), BackgroundTransparency = 1,
+		ScrollBarThickness = 3, ScrollBarImageColor3 = EX.stroke, CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y,
+	}, main)
+	make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, contentScroll)
+
+	local pickHighlight = make("Highlight", {
+		FillColor = EX.accent, FillTransparency = 0.6, OutlineColor = Color3.new(1, 1, 1),
+		DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+	}, gui)
+
+	----------------------------------------------------------------
+	-- Tree model
+	----------------------------------------------------------------
+	function buildChildren(node)
+		local old = {}
+		for _, child in ipairs(node.children or {}) do old[child.inst] = child end
+
+		local ok, children = pcall(node.inst.GetChildren, node.inst)
+		children = ok and children or {}
+		if #children <= 3000 then
+			table.sort(children, function(a, b) return a.Name:lower() < b.Name:lower() end)
+		end
+
+		local list = {}
+		for _, child in ipairs(children) do
+			if child ~= gui then
+				local childNode = old[child]
+				if not childNode then
+					childNode = { inst = child, expanded = false }
+					nodeOf[child] = childNode
+				end
+				childNode.depth = node.depth + 1
+				list[#list + 1] = childNode
+			end
+		end
+		node.children = list
+		node.hasKids = #list > 0
+	end
+
+	local function nodeHasChildren(node)
+		if node.hasKids == nil then
+			local ok, child = pcall(node.inst.FindFirstChildWhichIsA, node.inst, "Instance")
+			node.hasKids = ok and child ~= nil
+		end
+		return node.hasKids
+	end
+
+	local function flatten()
+		table.clear(visible)
+		local function walk(nodes)
+			for _, node in ipairs(nodes) do
+				visible[#visible + 1] = node
+				if node.expanded and node.children then walk(node.children) end
+			end
+		end
+		walk(rootNode.children or {})
+	end
+
+	local function searchActive()
+		return searchBox.Text ~= "" or filterName ~= "All"
+	end
+
+	function relayout()
+		if searchActive() then
+			shown = results
+		else
+			flatten()
+			shown = visible
+		end
+		treeScroll.CanvasSize = UDim2.fromOffset(0, #shown * ROW_H)
+		statusLeft.Text = #shown .. " " .. L("ExNodes")
+		renderRows()
+	end
+
+	function renderRows()
+		local first = math.floor(treeScroll.CanvasPosition.Y / ROW_H) + 1
+		for index, row in ipairs(pool) do
+			local node = shown[first + index - 1]
+			row.node = node
+			if node then
+				local inst = node.inst
+				local indent = node.flat and 6 or 6 + node.depth * 14
+				local isSelected = selected == inst
+				row.frame.Visible = true
+				row.frame.Position = UDim2.fromOffset(0, (first + index - 2) * ROW_H)
+				row.frame.BackgroundTransparency = isSelected and 0 or 1
+				row.bar.Visible = isSelected
+				row.arrow.Visible = not node.flat and nodeHasChildren(node)
+				row.arrow.Position = UDim2.fromOffset(indent, 4)
+				row.arrow.Image = node.expanded and EX_ICONS["chevron-down"] or EX_ICONS["chevron-right"]
+				row.icon.Position = UDim2.fromOffset(indent + 16, 3)
+				row.icon.Image = classIcon(inst)
+				row.label.Position = UDim2.fromOffset(indent + 36, 0)
+				row.label.Size = UDim2.new(1, -(indent + 40), 1, 0)
+
+				local okName, name = pcall(function() return inst.Name end)
+				local suffix = inst.ClassName
+				if node.flat then
+					local parent = inst.Parent
+					suffix ..= parent and ("  ·  " .. parent.Name) or ""
+				end
+				row.label.Text = richEscape(okName and name or "?") .. '  <font color="#7a869e" size="11">' .. richEscape(suffix) .. "</font>"
+			else
+				row.frame.Visible = false
+			end
+		end
+	end
+
+	function toggleNode(node)
+		if node.flat then return end
+		if node.expanded then
+			node.expanded = false
+		else
+			node.expanded = true
+			if not node.children then buildChildren(node) end
+		end
+		relayout()
+	end
+
+	function scrollToInstance(inst, center)
+		for index, node in ipairs(shown) do
+			if node.inst == inst then
+				local top = (index - 1) * ROW_H
+				local view = treeScroll.AbsoluteWindowSize.Y
+				if view <= 0 then view = 410 end
+				local current = treeScroll.CanvasPosition.Y
+				if center then
+					treeScroll.CanvasPosition = Vector2.new(0, math.max(0, top - view / 2))
+				elseif top < current then
+					treeScroll.CanvasPosition = Vector2.new(0, top)
+				elseif top + ROW_H > current + view then
+					treeScroll.CanvasPosition = Vector2.new(0, top + ROW_H - view)
+				end
+				break
+			end
+		end
+		renderRows()
+	end
+
+	function clearSearch()
+		searchToken += 1
+		suppressSearch = true
+		searchBox.Text = ""
+		suppressSearch = false
+		filterName = "All"
+		styleChips()
+		table.clear(results)
+	end
+
+	function revealInstance(inst)
+		if not inst:IsDescendantOf(game) then
+			renderRows()
+			return
+		end
+		if searchActive() then clearSearch() end
+
+		local chain, current = {}, inst
+		while current and current ~= game do
+			table.insert(chain, 1, current)
+			current = current.Parent
+		end
+
+		local nodes = rootNode.children or {}
+		for index, ancestor in ipairs(chain) do
+			local found
+			for _, node in ipairs(nodes) do
+				if node.inst == ancestor then
+					found = node
+					break
+				end
+			end
+			if not found then break end
+			if index < #chain then
+				found.expanded = true
+				if not found.children then buildChildren(found) end
+				nodes = found.children
+			end
+		end
+
+		relayout()
+		scrollToInstance(inst, true)
+	end
+
+	function runSearch()
+		searchToken += 1
+		local token = searchToken
+		table.clear(results)
+		if not searchActive() then
+			relayout()
+			return
+		end
+
+		local query = searchBox.Text:lower()
+		local predicate = EX_FILTERS[filterName]
+		local function matches(inst)
+			if predicate and not predicate(inst) then return false end
+			if query ~= "" and not (inst.Name:lower():find(query, 1, true) or inst.ClassName:lower():find(query, 1, true)) then
+				return false
+			end
+			return true
+		end
+
+		statusLeft.Text = "..."
+		task.spawn(function()
+			local descendants = game:GetDescendants()
+			for index, inst in ipairs(descendants) do
+				if token ~= searchToken or not alive then return end
+				local ok, matched = pcall(matches, inst)
+				if ok and matched and inst ~= gui and not inst:IsDescendantOf(gui) then
+					results[#results + 1] = { inst = inst, depth = 0, flat = true }
+					if #results >= 1000 then break end
+				end
+				if index % 3000 == 0 then
+					relayout()
+					task.wait()
+				end
+			end
+			if token == searchToken then relayout() end
+		end)
+	end
+
+	local function currentNode()
+		for _, node in ipairs(shown) do
+			if node.inst == selected then return node end
+		end
+		return nil
+	end
+
+	local function moveSelection(delta)
+		local index = 0
+		for i, node in ipairs(shown) do
+			if node.inst == selected then
+				index = i
+				break
+			end
+		end
+		local target = shown[math.clamp(index + delta, 1, math.max(#shown, 1))]
+		if target then
+			selectInstance(target.inst, false)
+			scrollToInstance(target.inst, false)
+		end
+	end
+
+	-- Row pool: only the visible rows exist, so huge games stay fast.
+	local function onRowClick(row)
+		local node = row.node
+		if not node then return end
+		local now = os.clock()
+		local isDouble = lastClick.inst == node.inst and now - lastClick.time < 0.35
+		lastClick.inst, lastClick.time = node.inst, now
+		selectInstance(node.inst, false)
+		if isDouble then
+			if node.flat then
+				revealInstance(node.inst)
+			else
+				toggleNode(node)
+			end
+		end
+	end
+
+	for index = 1, 24 do
+		local frame = make("TextButton", {
+			Size = UDim2.new(1, 0, 0, ROW_H), BackgroundColor3 = EX.selected, BackgroundTransparency = 1, Text = "", Visible = false,
+		}, treeScroll)
+		local bar = make("Frame", { Size = UDim2.new(0, 2, 1, 0), BackgroundColor3 = EX.accent, Visible = false }, frame)
+		local arrow = make("ImageButton", {
+			Size = UDim2.fromOffset(14, 14), BackgroundTransparency = 1, ImageColor3 = EX.dim,
+		}, frame)
+		local iconImage = make("ImageLabel", { Size = UDim2.fromOffset(16, 16), ImageColor3 = EX.iconTint }, frame)
+		local label = make("TextLabel", {
+			RichText = true, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Text = "",
+		}, frame)
+		pool[index] = { frame = frame, bar = bar, arrow = arrow, icon = iconImage, label = label, node = nil }
+		bind(frame.MouseButton1Click, function() onRowClick(pool[index]) end)
+		bind(arrow.MouseButton1Click, function()
+			local node = pool[index].node
+			if node then toggleNode(node) end
+		end)
+	end
+	bind(treeScroll:GetPropertyChangedSignal("CanvasPosition"), function() renderRows() end)
+
+	bind(searchBox:GetPropertyChangedSignal("Text"), function()
+		if suppressSearch then return end
+		local stamp = os.clock()
+		lastType = stamp
+		task.delay(0.3, function()
+			if alive and lastType == stamp then runSearch() end
+		end)
+	end)
+
+	----------------------------------------------------------------
+	-- Details panel
+	----------------------------------------------------------------
+	local function clearContent()
+		for _, child in ipairs(contentScroll:GetChildren()) do
+			if not child:IsA("UIListLayout") then child:Destroy() end
+		end
+		table.clear(liveRows)
+		contentScroll.ScrollingDirection = Enum.ScrollingDirection.Y
+		contentScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		contentScroll.CanvasPosition = Vector2.new(0, 0)
+	end
+
+	local function addMessage(text)
+		return make("TextLabel", {
+			Size = UDim2.new(1, -12, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Text = text, TextWrapped = true,
+			TextColor3 = EX.dim, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+		}, contentScroll)
+	end
+
+	local function addHeader(text)
+		return make("TextLabel", {
+			Size = UDim2.new(1, 0, 0, 22), Text = string.upper(text), Font = Enum.Font.GothamBold, TextSize = 10,
+			TextColor3 = EX.dim, TextXAlignment = Enum.TextXAlignment.Left,
+		}, contentScroll)
+	end
+
+	-- One name/value row. options = { readOnly, read(), write(value) }.
+	local function addValueRow(nameText, value, options)
+		local valueType = typeof(value)
+		local row = make("Frame", { Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1 }, contentScroll)
+		make("TextLabel", {
+			Position = UDim2.fromOffset(6, 0), Size = UDim2.new(0.42, -6, 1, 0), Text = nameText,
+			TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+		}, row)
+
+		local editable = not options.readOnly and EX_EDITABLE[valueType]
+		local update
+
+		if valueType == "boolean" then
+			local track = make("TextButton", {
+				AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0), Size = UDim2.fromOffset(34, 18), Text = "",
+			}, row)
+			round(track, 9)
+			local knob = make("Frame", { Size = UDim2.fromOffset(14, 14), BackgroundColor3 = Color3.new(1, 1, 1) }, track)
+			round(knob, 7)
+			local function paint(state)
+				track.BackgroundColor3 = state and EX.accent or EX.stroke
+				knob.Position = state and UDim2.fromOffset(18, 2) or UDim2.fromOffset(2, 2)
+			end
+			paint(value)
+			update = function(newValue)
+				if typeof(newValue) == "boolean" then paint(newValue) end
+			end
+			if editable then
+				bind(track.MouseButton1Click, function()
+					local okRead, current = pcall(options.read)
+					if not okRead then return end
+					pcall(options.write, not current)
+					local okAgain, after = pcall(options.read)
+					if okAgain then paint(after) end
+				end)
+			end
+		else
+			local swatch
+			local swatchSpace = 0
+			if valueType == "Color3" then
+				swatchSpace = 22
+				swatch = make("Frame", {
+					AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0), Size = UDim2.fromOffset(14, 14),
+					BackgroundColor3 = value,
+				}, row)
+				round(swatch, 3)
+			end
+			local valueBox = make("TextBox", {
+				Position = UDim2.new(0.42, 0, 0, 0), Size = UDim2.new(0.58, -(8 + swatchSpace), 1, 0), BackgroundTransparency = 1,
+				Font = Enum.Font.Code, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Right, ClearTextOnFocus = false,
+				TextTruncate = Enum.TextTruncate.AtEnd, Text = formatValue(value), TextColor3 = valueColor(valueType),
+				TextEditable = editable and true or false,
+			}, row)
+
+			update = function(newValue)
+				if valueBox:IsFocused() then return end
+				local text = formatValue(newValue)
+				if valueBox.Text ~= text then valueBox.Text = text end
+				if swatch and typeof(newValue) == "Color3" then swatch.BackgroundColor3 = newValue end
+			end
+
+			if valueType == "Instance" then
+				bind(valueBox.InputBegan, function(input)
+					if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+						local okRead, current = pcall(options.read)
+						if okRead and typeof(current) == "Instance" then selectInstance(current, true) end
+					end
+				end)
+			elseif editable then
+				bind(valueBox.FocusLost, function(enterPressed)
+					local okRead, current = pcall(options.read)
+					if enterPressed and okRead then
+						local parsed = parseValue(typeof(current), valueBox.Text, current)
+						if parsed ~= nil then pcall(options.write, parsed) end
+					end
+					local okAgain, after = pcall(options.read)
+					if okAgain then
+						valueBox.Text = ""
+						update(after)
+					end
+				end)
+			end
+		end
+
+		liveRows[#liveRows + 1] = { read = options.read, update = update }
+	end
+
+	local function buildProperties(inst)
+		local lastCategory
+		for _, def in ipairs(getPropertyDefs(inst)) do
+			local ok, value = pcall(function() return inst[def.name] end)
+			if ok then
+				if def.category ~= lastCategory then
+					addHeader(def.category)
+					lastCategory = def.category
+				end
+				addValueRow(def.name, value, {
+					readOnly = not def.writable,
+					read = function() return inst[def.name] end,
+					write = function(newValue) inst[def.name] = newValue end,
+				})
+			end
+		end
+	end
+
+	local function buildAttributes(inst)
+		local attributes = inst:GetAttributes()
+		local names = {}
+		for name in pairs(attributes) do names[#names + 1] = name end
+		table.sort(names)
+		if #names == 0 then addMessage(L("ExNoAttributes")) end
+		for _, name in ipairs(names) do
+			addValueRow(name, attributes[name], {
+				readOnly = false,
+				read = function() return inst:GetAttribute(name) end,
+				write = function(newValue) inst:SetAttribute(name, newValue) end,
+			})
+		end
+		local tags = collectionService:GetTags(inst)
+		if #tags > 0 then
+			addHeader("Tags")
+			addMessage(table.concat(tags, ", "))
+		end
+	end
+
+	local function copyText(text)
+		if setclipboard then
+			setclipboard(text)
+			notify(SCRIPT_NAME, L("ExCopied"))
+		end
+	end
+
+	local function buildSource(inst, token)
+		if not inst:IsA("LuaSourceContainer") then
+			addMessage(L("ExNotScript"))
+			return
+		end
+		addMessage(L("ExDecompiling"))
+		task.spawn(function()
+			local code = safeDecompile(inst)
+			if token ~= renderToken or not alive then return end
+			clearContent()
+			contentScroll.ScrollingDirection = Enum.ScrollingDirection.XY
+			contentScroll.AutomaticCanvasSize = Enum.AutomaticSize.XY
+
+			local copy = make("TextButton", {
+				Size = UDim2.fromOffset(120, 24), BackgroundColor3 = EX.field, Text = L("ExCopySource"),
+			}, contentScroll)
+			round(copy, 5)
+			bind(copy.MouseButton1Click, function() copyText(code) end)
+
+			if #code > 60000 then code = code:sub(1, 60000) .. "\n-- [truncated]" end
+			local chunk = {}
+			local function flush()
+				if #chunk == 0 then return end
+				make("TextLabel", {
+					AutomaticSize = Enum.AutomaticSize.XY, Size = UDim2.new(0, 0, 0, 0), Text = table.concat(chunk, "\n"),
+					Font = Enum.Font.Code, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left,
+					TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = Color3.fromRGB(200, 212, 235),
+				}, contentScroll)
+				chunk = {}
+			end
+			for line in (code .. "\n"):gmatch("([^\n]*)\n") do
+				chunk[#chunk + 1] = line:gsub("\r", ""):gsub("\t", "    ")
+				if #chunk >= 120 then flush() end
+			end
+			flush()
+		end)
+	end
+
+	local function buildLog(inst)
+		local lines = {}
+		if isRemote(inst) then
+			for _, call in ipairs(env.RusherXSpyLog or {}) do
+				if call.remote == inst then
+					local args = {}
+					for index = 1, call.args.n do args[#args + 1] = serialize(call.args[index], false) end
+					lines[#lines + 1] = string.format("[%s] :%s(%s)", call.time, call.method, table.concat(args, ", "))
+				end
+			end
+			if #lines == 0 and not env.RusherXSpyActive then addMessage(L("ExEnableSpy")) end
+		end
+		for _, line in ipairs(logLines) do lines[#lines + 1] = line end
+		if #lines == 0 then
+			addMessage(L("ExNoLog"))
+			return
+		end
+		for index = math.max(1, #lines - 199), #lines do
+			make("TextLabel", {
+				Size = UDim2.new(1, -12, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Text = lines[index], TextWrapped = true,
+				Font = Enum.Font.Code, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+			}, contentScroll)
+		end
+	end
+
+	function renderDetails()
+		renderToken += 1
+		local token = renderToken
+		clearContent()
+		logDirty = false
+		local inst = selected
+		if not inst then
+			addMessage(L("ExNoSelection"))
+			return
+		end
+		if activeTab == "Properties" then
+			buildProperties(inst)
+		elseif activeTab == "Attributes" then
+			buildAttributes(inst)
+		elseif activeTab == "Source" then
+			buildSource(inst, token)
+		else
+			buildLog(inst)
+		end
+	end
+
+	local function updateHeader()
+		local inst = selected
+		if not inst then
+			nameLabel.Text, classLabel.Text, pathLabel.Text, breadcrumb.Text = "-", "", "", "Explorer"
+			headerIcon.Image = ""
+			return
+		end
+		local okName, name = pcall(function() return inst.Name end)
+		nameLabel.Text = okName and name or "?"
+		classLabel.Text = inst.ClassName
+		headerIcon.Image = classIcon(inst)
+		local okPath, path = pcall(getCleanPath, inst)
+		pathLabel.Text = okPath and path or ""
+
+		local chain, current = {}, inst
+		while current and current ~= game do
+			table.insert(chain, 1, current.Name)
+			current = current.Parent
+		end
+		if #chain > 5 then chain = { "…", table.unpack(chain, #chain - 3) } end
+		breadcrumb.Text = "Explorer › " .. table.concat(chain, " › ")
+	end
+
+	function selectInstance(inst, reveal)
+		selected = inst
+		if selectedConn then
+			selectedConn:Disconnect()
+			selectedConn = nil
+		end
+		table.clear(logLines)
+		if inst then
+			local ok, connection = pcall(function()
+				return inst.Changed:Connect(function(property)
+					local okValue, value = pcall(function() return inst[property] end)
+					logLines[#logLines + 1] = string.format("[%s] %s = %s", os.date("%H:%M:%S"), tostring(property), okValue and formatValue(value) or "?")
+					if #logLines > 200 then table.remove(logLines, 1) end
+					logDirty = true
+				end)
+			end)
+			if ok then selectedConn = connection end
+		end
+		if reveal and inst then
+			revealInstance(inst)
+		else
+			renderRows()
+		end
+		updateHeader()
+		renderDetails()
+	end
+
+	----------------------------------------------------------------
+	-- Actions
+	----------------------------------------------------------------
+	local function actionTeleport()
+		local inst = selected
+		if not inst then return end
+		local character = localPlayer.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		local position
+		pcall(function()
+			if inst:IsA("BasePart") then
+				position = inst.Position + Vector3.new(0, inst.Size.Y / 2 + 4, 0)
+			elseif inst:IsA("Model") then
+				position = inst:GetPivot().Position + Vector3.new(0, inst:GetExtentsSize().Y / 2 + 4, 0)
+			else
+				local part = inst:FindFirstChildWhichIsA("BasePart", true)
+				if part then position = part.Position + Vector3.new(0, part.Size.Y / 2 + 4, 0) end
+			end
+		end)
+		if not root or not position then return notify(SCRIPT_NAME, L("ExNoTarget")) end
+		root.CFrame = CFrame.new(position) * root.CFrame.Rotation
+	end
+
+	local function actionView()
+		local inst = selected
+		local currentCamera = workspace.CurrentCamera
+		if not inst or not currentCamera then return end
+		local character = localPlayer.Character
+		if viewing == inst then
+			currentCamera.CameraSubject = character and character:FindFirstChildOfClass("Humanoid")
+			viewing = nil
+			return notify(SCRIPT_NAME, L("ExViewOff"))
+		end
+		local subject
+		if inst:IsA("Humanoid") or inst:IsA("BasePart") then
+			subject = inst
+		elseif inst:IsA("Model") then
+			subject = inst:FindFirstChildWhichIsA("Humanoid") or inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart", true)
+		else
+			subject = inst:FindFirstChildWhichIsA("BasePart", true)
+		end
+		if not subject then return notify(SCRIPT_NAME, L("ExNoTarget")) end
+		currentCamera.CameraSubject = subject
+		viewing = inst
+		notify(SCRIPT_NAME, L("ExViewOn"))
+	end
+
+	local function actionHighlight()
+		local inst = selected
+		if not inst then return end
+		if highlights[inst] then
+			highlights[inst]:Destroy()
+			highlights[inst] = nil
+			return notify(SCRIPT_NAME, L("ExHlOff"))
+		end
+		if not (inst:IsA("BasePart") or inst:IsA("Model")) then return notify(SCRIPT_NAME, L("ExNoTarget")) end
+		highlights[inst] = make("Highlight", {
+			Adornee = inst, FillColor = EX.accent, FillTransparency = 0.55, OutlineColor = Color3.new(1, 1, 1),
+			DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+		}, gui)
+		notify(SCRIPT_NAME, L("ExHlOn"))
+	end
+
+	local function refreshNodeOf(inst)
+		local node = nodeOf[inst]
+		if node and node.children then
+			buildChildren(node)
+			relayout()
+		end
+	end
+
+	local menuItems = {
+		{ L("ExMenuCopyName"), function(inst) copyText(inst.Name) end },
+		{ L("ExMenuCopyClass"), function(inst) copyText(inst.ClassName) end },
+		{ L("ExMenuCopySource"), function(inst)
+			if inst:IsA("LuaSourceContainer") then
+				copyText(safeDecompile(inst))
+			else
+				notify(SCRIPT_NAME, L("ExNotScript"))
+			end
+		end },
+		{ L("ExMenuParent"), function(inst)
+			if inst.Parent and inst.Parent ~= game then selectInstance(inst.Parent, true) end
+		end },
+		{ L("ExMenuClone"), function(inst)
+			local clone = inst:Clone()
+			if clone then
+				clone.Parent = inst.Parent
+				refreshNodeOf(inst.Parent)
+			end
+		end },
+		{ L("ExMenuDestroy"), function(inst)
+			local parent = inst.Parent
+			inst:Destroy()
+			if parent and parent ~= game then
+				refreshNodeOf(parent)
+				selectInstance(parent, true)
+			else
+				selectInstance(nil, false)
+			end
+		end },
+		{ L("ExMenuFire"), function(inst)
+			if inst:IsA("RemoteFunction") then
+				task.spawn(function() inst:InvokeServer() end)
+			elseif inst:IsA("RemoteEvent") or inst:IsA("UnreliableRemoteEvent") then
+				inst:FireServer()
+			else
+				notify(SCRIPT_NAME, L("ExNoTarget"))
+			end
+		end },
+		{ L("ExMenuTrigger"), function(inst)
+			if inst:IsA("ClickDetector") and fireclickdetector then
+				fireclickdetector(inst)
+			elseif inst:IsA("ProximityPrompt") and fireproximityprompt then
+				fireproximityprompt(inst)
+			elseif inst:IsA("BasePart") and firetouchinterest then
+				local character = localPlayer.Character
+				local root = character and character:FindFirstChild("HumanoidRootPart")
+				if root then
+					firetouchinterest(root, inst, 0)
+					task.wait()
+					firetouchinterest(root, inst, 1)
+				end
+			else
+				notify(SCRIPT_NAME, L("ExNoTarget"))
+			end
+		end },
+	}
+
+	local menuHeight = #menuItems * 26 + 8
+	local menu = make("Frame", {
+		Visible = false, ZIndex = 30, Size = UDim2.fromOffset(190, menuHeight), BackgroundColor3 = EX.panel,
+		Position = UDim2.fromOffset(rightX + 4 * 96 + 92 - 190, 474 - menuHeight - 4),
+	}, main)
+	round(menu, 6)
+	outline(menu)
+	for index, item in ipairs(menuItems) do
+		local entry = make("TextButton", {
+			Position = UDim2.fromOffset(4, 4 + (index - 1) * 26), Size = UDim2.new(1, -8, 0, 24), BackgroundTransparency = 1,
+			Text = item[1], TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 31,
+		}, menu)
+		make("UIPadding", { PaddingLeft = UDim.new(0, 8) }, entry)
+		bind(entry.MouseEnter, function() entry.BackgroundTransparency = 0.7; entry.BackgroundColor3 = EX.accent end)
+		bind(entry.MouseLeave, function() entry.BackgroundTransparency = 1 end)
+		bind(entry.MouseButton1Click, function()
+			menu.Visible = false
+			if selected then pcall(item[2], selected) end
+		end)
+	end
+
+	local actionDefs = {
+		{ "ExTeleport", "map-pin", actionTeleport },
+		{ "ExView", "eye", actionView },
+		{ "ExHighlight", "scan-search", actionHighlight },
+		{ "ExCopyPath", "copy", function()
+			if selected then copyText(getCleanPath(selected)) end
+		end },
+		{ "ExMore", "ellipsis", function() menu.Visible = not menu.Visible end },
+	}
+	for index, def in ipairs(actionDefs) do
+		local button = make("TextButton", {
+			Position = UDim2.fromOffset(rightX + (index - 1) * 96, 474), Size = UDim2.fromOffset(92, 30),
+			BackgroundColor3 = EX.field, Text = L(def[1]),
+		}, main)
+		round(button, 6)
+		outline(button)
+		make("ImageLabel", {
+			Position = UDim2.fromOffset(8, 8), Size = UDim2.fromOffset(14, 14), Image = EX_ICONS[def[2]], ImageColor3 = EX.dim,
+		}, button)
+		bind(button.MouseButton1Click, function() pcall(def[3]) end)
+	end
+	bind(copyButton.MouseButton1Click, function()
+		if selected then copyText(getCleanPath(selected)) end
+	end)
+
+	----------------------------------------------------------------
+	-- Window, input, pick mode
+	----------------------------------------------------------------
+	local function setVisible(state)
+		if main.Visible == state then return end
+		main.Visible = state
+		if not state then menu.Visible = false end
+		if ex.onVisibility then pcall(ex.onVisibility, state) end
+	end
+
+	function ex.show() setVisible(true) end
+	function ex.hide() setVisible(false) end
+	function ex.toggle() setVisible(not main.Visible) end
+	bind(closeButton.MouseButton1Click, function() setVisible(false) end)
+
+	local dragging, dragStart, startPosition = false, nil, nil
+	bind(strip.InputBegan, function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPosition = main.Position
+		end
+	end)
+	bind(userInputService.InputChanged, function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local delta = input.Position - dragStart
+			main.Position = UDim2.new(startPosition.X.Scale, startPosition.X.Offset + delta.X, startPosition.Y.Scale, startPosition.Y.Offset + delta.Y)
+		end
+	end)
+	bind(userInputService.InputEnded, function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end)
+
+	local function mouseOverWindow()
+		local position = userInputService:GetMouseLocation()
+		local origin, size = main.AbsolutePosition, main.AbsoluteSize
+		return position.X >= origin.X and position.X <= origin.X + size.X and position.Y >= origin.Y and position.Y <= origin.Y + size.Y
+	end
+
+	local function raycastFromMouse()
+		local currentCamera = workspace.CurrentCamera
+		if not currentCamera then return nil end
+		local position = userInputService:GetMouseLocation()
+		local ray = currentCamera:ViewportPointToRay(position.X, position.Y)
+		local result = workspace:Raycast(ray.Origin, ray.Direction * 10000, RaycastParams.new())
+		local hit = result and result.Instance
+		if hit and hit:IsA("Terrain") then return nil end
+		return hit
+	end
+
+	local function setPicking(state)
+		picking = state
+		pickHighlight.Adornee = nil
+		notify(SCRIPT_NAME, state and L("ExPickOn") or L("ExPickOff"))
+	end
+
+	function ex.pick()
+		setVisible(true)
+		setPicking(not picking)
+	end
+
+	bind(runService.RenderStepped, function()
+		if not picking then return end
+		if main.Visible and mouseOverWindow() then
+			pickHighlight.Adornee = nil
+			return
+		end
+		pickHighlight.Adornee = raycastFromMouse()
+	end)
+
+	bind(userInputService.InputBegan, function(input, processed)
+		local inputType = input.UserInputType
+		if inputType == Enum.UserInputType.Keyboard then
+			if input.KeyCode == Enum.KeyCode.Backquote and not processed then
+				ex.toggle()
+				return
+			end
+			if not main.Visible or userInputService:GetFocusedTextBox() or not mouseOverWindow() then return end
+			local key = input.KeyCode
+			if key == Enum.KeyCode.Down then
+				moveSelection(1)
+			elseif key == Enum.KeyCode.Up then
+				moveSelection(-1)
+			elseif key == Enum.KeyCode.Right then
+				local node = currentNode()
+				if node and not node.expanded and nodeHasChildren(node) then toggleNode(node) end
+			elseif key == Enum.KeyCode.Left then
+				local node = currentNode()
+				if node and node.expanded then
+					toggleNode(node)
+				elseif selected and selected.Parent and selected.Parent ~= game then
+					selectInstance(selected.Parent, true)
+				end
+			elseif key == Enum.KeyCode.C and (userInputService:IsKeyDown(Enum.KeyCode.LeftControl) or userInputService:IsKeyDown(Enum.KeyCode.RightControl)) then
+				if selected then copyText(getCleanPath(selected)) end
+			end
+		elseif picking and not processed and (inputType == Enum.UserInputType.MouseButton1 or inputType == Enum.UserInputType.Touch) then
+			local hit = raycastFromMouse()
+			if hit then
+				setPicking(false)
+				selectInstance(hit, true)
+			end
+		end
+	end)
+
+	----------------------------------------------------------------
+	-- Public API and loops
+	----------------------------------------------------------------
+	function ex.refresh()
+		local function refresh(node)
+			if not node.children then return end
+			buildChildren(node)
+			for _, child in ipairs(node.children) do
+				if child.expanded then refresh(child) end
+			end
+		end
+		refresh(rootNode)
+		relayout()
+		if selected then renderDetails() end
+	end
+
+	function ex.setLive(state)
+		live = state
+		for _, connection in ipairs(liveConns) do connection:Disconnect() end
+		table.clear(liveConns)
+		if not state then return end
+		local function mark(descendant)
+			local node = nodeOf[descendant.Parent]
+			if node and node.children then dirty[node] = true end
+		end
+		liveConns[1] = game.DescendantAdded:Connect(mark)
+		liveConns[2] = game.DescendantRemoving:Connect(mark)
+	end
+
+	function ex.destroy()
+		alive = false
+		for _, connection in ipairs(conns) do pcall(function() connection:Disconnect() end) end
+		for _, connection in ipairs(liveConns) do pcall(function() connection:Disconnect() end) end
+		if selectedConn then pcall(function() selectedConn:Disconnect() end) end
+		if viewing then pcall(actionView) end
+		pcall(function() gui:Destroy() end)
+	end
+
+	task.spawn(function()
+		while alive and env.RusherXGen == myGen do
+			task.wait(0.5)
+			if main.Visible then
+				if activeTab == "Properties" or activeTab == "Attributes" then
+					for _, liveRow in ipairs(liveRows) do
+						local ok, value = pcall(liveRow.read)
+						if ok then pcall(liveRow.update, value) end
+					end
+				elseif activeTab == "Log" and logDirty then
+					renderDetails()
+				end
+			end
+			if live and next(dirty) then
+				for node in pairs(dirty) do buildChildren(node) end
+				table.clear(dirty)
+				if main.Visible then relayout() end
+			end
+		end
+	end)
+
+	-- Heavy loads run in the background; the UI works with fallbacks meanwhile.
+	task.spawn(function()
+		loadApiDump()
+		if alive and apiClasses then
+			table.clear(propertyCache)
+			if selected and activeTab == "Properties" then renderDetails() end
+		end
+	end)
+	task.spawn(loadData2Code)
+
+	buildChildren(rootNode)
+	relayout()
+	renderDetails()
+
+	return ex
+end
+
+----------------------------------------------------------------------
 -- Window
 ----------------------------------------------------------------------
 local Window = Library:Window({
@@ -717,6 +2203,31 @@ dumpSection:Button({
 })
 
 dumpSection:Button({ Name = L("Cancel"), Callback = cancelJob })
+
+-- Tab 4: Object Explorer (Dex-style).
+local explorer = createExplorer()
+env.RusherXExplorer = explorer
+
+local objectPage = Window:Page({ Name = L("Tab4"), Icon = icon("scan-search"), Columns = 2 })
+local objectSection = objectPage:Section({ Name = L("ExSection"), Description = "Dex tools", Icon = icon("folder-tree"), Side = 1 })
+
+local showToggle = objectSection:Toggle({
+	Name = L("ExShow"), Flag = "ObjectExplorerWindow", Default = false,
+	Callback = function(value)
+		if value then explorer.show() else explorer.hide() end
+	end,
+})
+explorer.onVisibility = function(state)
+	pcall(function() showToggle:Set(state) end)
+end
+
+objectSection:Button({ Name = L("ExPick"), Callback = function() explorer.pick() end })
+objectSection:Button({ Name = L("ExRefresh"), Callback = function() explorer.refresh() end })
+objectSection:Toggle({
+	Name = L("ExLive"), Flag = "ObjectExplorerLive", Default = false,
+	Callback = function(value) explorer.setLive(value) end,
+})
+objectSection:Button({ Name = L("ExHow"), Callback = function() notify(SCRIPT_NAME, L("ExHowText")) end })
 
 -- Settings page (theme / config / keybind).
 pcall(function() Library:CreateSettingsPage(Window) end)
