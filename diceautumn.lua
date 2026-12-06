@@ -73,7 +73,7 @@ local Orchard = {
 	samples = {},
 	connections = {},
 	labels = {},
-	stats = { collected = 0, seen = 0, rebirths = 0, upgradeCalls = 0, startedAt = 0 },
+	stats = { collected = 0, seen = 0, lastBatch = "-", rebirths = 0, upgradeCalls = 0, startedAt = 0 },
 }
 
 local Settings = { mode = MODE_UNTIL, amount = 1, delay = 0.3, antiAfk = true, warp = true, selected = {},
@@ -710,7 +710,7 @@ local function refreshOrchard()
 
 	local waiting = Orchard.enabled.collect and Orchard.stats.collected == 0 and os.clock() - Orchard.stats.startedAt > 10
 
-	labels.hint:SetText((waiting and "Nothing collected yet. " or "") .. "Seen: " .. Orchard.stats.seen .. (Orchard.needsProximity and " | near mode" or ""))
+	labels.hint:SetText((waiting and "Nothing collected yet. " or "") .. "Seen: " .. Orchard.stats.seen .. " | last batch: " .. Orchard.stats.lastBatch .. (Orchard.needsProximity and " | near mode" or ""))
 end
 
 ---Start a named loop and cancel the previous one.
@@ -842,6 +842,8 @@ local function collectLoop(isActive)
 			for _, id in ipairs(accepted) do
 				acceptedSet[id] = true
 			end
+
+			Orchard.stats.lastBatch = string.format("%d/%d accepted", #accepted, #batch)
 
 			if success then
 				Orchard.stats.collected += #accepted
