@@ -35,19 +35,46 @@ local virtualUser = game:GetService("VirtualUser")
 
 -- State.
 local localPlayer = playersService.LocalPlayer
-local networkFolder = replicatedStorage:WaitForChild("Network")
-local rollRemote = networkFolder:WaitForChild("AppleRuneService"):WaitForChild("RF"):WaitForChild("Roll")
-local travelRemote = networkFolder:FindFirstChild("AutumnService") and networkFolder.AutumnService.RF:FindFirstChild("Travel")
+local networkFolder = replicatedStorage:WaitForChild("Network", 15)
+local runeService = networkFolder and networkFolder:WaitForChild("AppleRuneService", 15)
+local rollRemote = runeService and runeService:WaitForChild("RF", 5) and runeService.RF:WaitForChild("Roll", 5)
+local travelRemote = networkFolder and networkFolder:FindFirstChild("AutumnService") and networkFolder.AutumnService.RF:FindFirstChild("Travel")
 
-local Settings = { mode = MODE_UNTIL, amount = 1, delay = 0.3, antiAfk = true, selected = {} }
+local Settings = { mode = MODE_UNTIL, amount = 1, delay = 0.3, antiAfk = true, warp = true, selected = {} }
 local uiLib = nil
 local icons = nil
 local serializer = nil
 local altarModel = nil
 local dataController = nil
-local loggedFirstResult = false
+local loggedResults = 0
+local syncingToggle = false
 local autoRollToggle = nil
 local statLabels = {}
+
+---Print a debug line to the console and the executor console.
+---@param ... any
+local function log(...)
+	local parts = {}
+
+	for _, value in ipairs({ ... }) do
+		table.insert(parts, tostring(value))
+	end
+
+	local line = "[AutoAppleRune] " .. table.concat(parts, " ")
+
+	print(line)
+	pcall(rconsoleprint, line .. "\n")
+end
+
+---Update the status label.
+---@param text string
+local function setStatus(text)
+	log(text)
+
+	if statLabels.status then
+		pcall(statLabels.status.SetText, statLabels.status, "Status: " .. text)
+	end
+end
 
 ---Fetch a url body with the custom request function.
 ---@param url string
@@ -139,7 +166,7 @@ local function runeIndexOf(id)
 		return id
 	end
 
-	local name = (tostring(id):lower():gsub(" rune$", ""))
+	local name = (tostring(id):lower():gsub("[_%-]", " "):gsub("%s*rune$", ""))
 
 	for index, runeName in ipairs(RUNE_NAMES) do
 		if runeName:lower() == name then
@@ -222,6 +249,10 @@ end
 ---Warp the player to the middle of the altar.
 ---@return boolean
 local function warpToAltar()
+	if not Settings.warp then
+		return true
+	end
+
 	local center = getCenterCFrame()
 
 	if not center and travelRemote then
@@ -252,6 +283,10 @@ end
 ---Check if the player is still inside the altar zone.
 ---@return boolean
 local function isInZone()
+	if not Settings.warp then
+		return true
+	end
+
 	local center = getCenterCFrame()
 	local root = getRoot()
 
@@ -320,11 +355,15 @@ end
 local function stopRolling(reason)
 	RuneRoller.running = false
 
-	if autoRollToggle then
+	-- Guard so Toggle:Set does not re-enter the callback.
+	if autoRollToggle and not syncingToggle then
+		syncingToggle = true
 		pcall(autoRollToggle.Set, autoRollToggle, false)
+		syncingToggle = false
 	end
 
 	if reason then
+		setStatus(reason)
 		notify("Auto Apple Rune", reason)
 	end
 end
@@ -380,6 +419,7 @@ local function rollLoop()
 		-- Stop before rolling if apples run out.
 		local apples = getApples()
 		RuneRoller.stats.apples = apples or "?"
+		setStatus("Rolling x" .. Settings.amount .. " | apples " .. tostring(apples or "?"))
 
 		if apples and apples <= 0 then
 			stopRolling("Not enough Apples, stopped.")
@@ -396,6 +436,7 @@ local function rollLoop()
 
 		if not success or not result then
 			fails += 1
+			setStatus("Roll failed (" .. fails .. "/" .. MAX_FAILS .. "): " .. tostring(result))
 
 			if type(result) == "string" and result:lower():find("enough") then
 				stopRolling("Not enough Apples, stopped.")
@@ -414,9 +455,22 @@ local function rollLoop()
 
 		fails = 0
 
-		if serializer and not loggedFirstResult then
-			loggedFirstResult = true
-			serializer.print(result)
+		-- Dump the first few raw results so the real format can be verified.
+		if loggedResults < 3 then
+			loggedResults += 1
+			log("Roll result #" .. loggedResults .. " (type " .. typeof(result) .. "):")
+
+			if serializer then
+				serializer.print(result)
+			else
+				log(tostring(result))
+			end
+		end
+
+		if #parseEntries(result) == 0 then
+			-- Unknown result shape: stop instead of rolling blindly.
+			stopRolling("Unknown roll result format, check the console.")
+			break
 		end
 
 		local hit = handleResult(result)
@@ -439,8 +493,14 @@ local function startRolling()
 		return
 	end
 
+	if not rollRemote then
+		stopRolling("Roll remote not found.")
+		return
+	end
+
 	RuneRoller.running = true
 	RuneRoller.stats.startedAt = os.clock()
+	setStatus("Started")
 
 	task.spawn(function()
 		-- Warp first so the altar streams in before rolling.
@@ -496,6 +556,10 @@ local function buildInterface()
 		Name = "Auto Roll Rune",
 		Default = false,
 		Callback = function(state)
+			if syncingToggle then
+				return
+			end
+
 			if state then
 				startRolling()
 			else
@@ -546,8 +610,18 @@ local function buildInterface()
 		end,
 	})
 
+	rollSection:Toggle({
+		Name = "Warp to altar",
+		Flag = "WarpAltar",
+		Default = true,
+		Callback = function(state)
+			Settings.warp = state
+		end,
+	})
+
 	local statsSection = page:Section({ Name = "Stats", Description = "Live roll statistics", Icon = getIcon("chart-column"), Side = 1 })
 
+	statLabels.status = statsSection:Label("Status: idle")
 	statLabels.totals = statsSection:Label("Rolls: 0 | Hits: 0 | Maxed: 0")
 	statLabels.last = statsSection:Label("Last: -")
 	statLabels.counts = statsSection:Label("-")
@@ -599,11 +673,16 @@ end
 
 ---Initialize the script.
 local function initializeScript()
+	log("Loading ui library...")
 	uiLib = loadUiLib()
-	assert(uiLib, "Failed to load the ui library.")
+	assert(uiLib, "Failed to load the ui library (check request / url).")
 
-	icons = loadIcons()
-	loadSerializer()
+	-- Optional pieces must never stop the ui from showing.
+	pcall(function()
+		icons = loadIcons()
+	end)
+
+	pcall(loadSerializer)
 
 	-- Keep the player from being kicked for idling.
 	localPlayer.Idled:Connect(function()
@@ -615,8 +694,10 @@ local function initializeScript()
 		virtualUser:ClickButton2(Vector2.new())
 	end)
 
+	log("Building interface... icons:", icons and "ok" or "missing", "| roll remote:", rollRemote and "ok" or "missing")
 	buildInterface()
 	notify("Auto Apple Rune", "Loaded.")
+	log("Ready.")
 end
 
 ---This is called when initialization errors.
@@ -625,7 +706,7 @@ local function onInitializeError(error)
 	warn("Failed to initialize.")
 	warn(error)
 	warn(debug.traceback())
-	RuneRoller.detach()
+	pcall(rconsoleprint, "[AutoAppleRune] ERROR: " .. tostring(error) .. "\n")
 end
 
 -- Detach the previous instance before starting a new one.
