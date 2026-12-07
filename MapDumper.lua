@@ -1032,6 +1032,7 @@ local function createExplorer()
 	-- State.
 	local ROW_H = 22
 	local TREE_H = 410 -- local height of the tree scroll area
+	local scrollY = 0 -- custom scroll offset in local units
 	local selected = nil
 	local activeTab = "Properties"
 	local filterName = "All"
@@ -1163,12 +1164,16 @@ local function createExplorer()
 	end
 	styleChips()
 
-	local treeScroll = make("ScrollingFrame", {
+	-- Plain clipping frame: scrolling is custom so UIScale can never skew row positions.
+	local treeScroll = make("Frame", {
 		Position = UDim2.fromOffset(8, 102), Size = UDim2.fromOffset(280, TREE_H), BackgroundTransparency = 1,
-		ScrollBarThickness = 3, ScrollBarImageColor3 = EX.stroke, CanvasSize = UDim2.new(),
-		ScrollingDirection = Enum.ScrollingDirection.Y, ClipsDescendants = true,
-		ElasticBehavior = Enum.ElasticBehavior.Never,
+		ClipsDescendants = true,
 	}, main)
+	local scrollThumb = make("Frame", {
+		AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -1, 0, 0), Size = UDim2.fromOffset(4, 30),
+		BackgroundColor3 = EX.dim, BackgroundTransparency = 0.5, Visible = false, ZIndex = 5,
+	}, treeScroll)
+	round(scrollThumb, 2)
 
 	local statusLeft = make("TextLabel", {
 		Position = UDim2.fromOffset(10, 516), Size = UDim2.fromOffset(200, 18), TextColor3 = EX.dim, TextSize = 11,
@@ -1300,14 +1305,31 @@ local function createExplorer()
 		walk(rootNode.children or {})
 	end
 
-	-- CanvasPosition is in screen pixels while rows are laid out in local (UIScale'd) units.
-	local function scrollScale()
+	-- Screen pixels per local unit (window scale), used only to convert input deltas.
+	local function absScale()
 		local height = treeScroll.AbsoluteSize.Y
 		return height > 0 and height / TREE_H or 1
 	end
 
-	local function scrollOffset()
-		return treeScroll.CanvasPosition.Y / scrollScale()
+	local function maxScroll()
+		return math.max(0, #shown * ROW_H - TREE_H)
+	end
+
+	local function updateThumb()
+		local content = #shown * ROW_H
+		if content <= TREE_H then
+			scrollThumb.Visible = false
+			return
+		end
+		local thumbHeight = math.max(24, TREE_H * TREE_H / content)
+		scrollThumb.Size = UDim2.fromOffset(4, thumbHeight)
+		scrollThumb.Position = UDim2.new(1, -1, 0, (TREE_H - thumbHeight) * (scrollY / maxScroll()))
+		scrollThumb.Visible = true
+	end
+
+	local function setScroll(value)
+		scrollY = math.clamp(value, 0, maxScroll())
+		renderRows()
 	end
 
 	local function searchActive()
@@ -1321,13 +1343,14 @@ local function createExplorer()
 			flatten()
 			shown = visible
 		end
-		treeScroll.CanvasSize = UDim2.fromOffset(0, #shown * ROW_H)
+		scrollY = math.clamp(scrollY, 0, maxScroll())
 		statusLeft.Text = #shown .. " " .. L("ExNodes")
 		renderRows()
 	end
 
 	function renderRows()
-		local first = math.max(1, math.floor(scrollOffset() / ROW_H) + 1)
+		local first = math.max(1, math.floor(scrollY / ROW_H) + 1)
+		updateThumb()
 		for index, row in ipairs(pool) do
 			local node = shown[first + index - 1]
 			row.node = node
@@ -1336,7 +1359,7 @@ local function createExplorer()
 				local indent = node.flat and 6 or 6 + node.depth * 14
 				local isSelected = selected == inst
 				row.frame.Visible = true
-				row.frame.Position = UDim2.fromOffset(0, (first + index - 2) * ROW_H)
+				row.frame.Position = UDim2.fromOffset(0, (first + index - 2) * ROW_H - scrollY)
 				row.frame.BackgroundTransparency = isSelected and 0 or 1
 				row.bar.Visible = isSelected
 				row.arrow.Visible = not node.flat and nodeHasChildren(node)
@@ -1375,16 +1398,13 @@ local function createExplorer()
 		for index, node in ipairs(shown) do
 			if node.inst == inst then
 				local top = (index - 1) * ROW_H
-				local current = scrollOffset()
-				local target
 				if center then
-					target = math.max(0, top - TREE_H / 2)
-				elseif top < current then
-					target = top
-				elseif top + ROW_H > current + TREE_H then
-					target = top + ROW_H - TREE_H
+					scrollY = math.clamp(top - TREE_H / 2, 0, maxScroll())
+				elseif top < scrollY then
+					scrollY = math.clamp(top, 0, maxScroll())
+				elseif top + ROW_H > scrollY + TREE_H then
+					scrollY = math.clamp(top + ROW_H - TREE_H, 0, maxScroll())
 				end
-				if target then treeScroll.CanvasPosition = Vector2.new(0, target * scrollScale()) end
 				break
 			end
 		end
@@ -1531,7 +1551,49 @@ local function createExplorer()
 			if node then toggleNode(node) end
 		end)
 	end
-	bind(treeScroll:GetPropertyChangedSignal("CanvasPosition"), function() renderRows() end)
+	-- Input: mouse wheel, touch drag on the list, and dragging the scrollbar thumb.
+	local function mouseOverTree()
+		local position = userInputService:GetMouseLocation()
+		local origin, size = treeScroll.AbsolutePosition, treeScroll.AbsoluteSize
+		return position.X >= origin.X and position.X <= origin.X + size.X and position.Y >= origin.Y and position.Y <= origin.Y + size.Y
+	end
+
+	local touchInput, touchLastY, thumbInput, thumbStartY, thumbStartScroll = nil, 0, nil, 0, 0
+
+	local function beginTouch(input)
+		if input.UserInputType == Enum.UserInputType.Touch then
+			touchInput, touchLastY = input, input.Position.Y
+		end
+	end
+	bind(treeScroll.InputBegan, beginTouch)
+	for _, row in ipairs(pool) do bind(row.frame.InputBegan, beginTouch) end
+
+	bind(scrollThumb.InputBegan, function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			thumbInput, thumbStartY, thumbStartScroll = input, input.Position.Y, scrollY
+		end
+	end)
+
+	bind(userInputService.InputChanged, function(input)
+		if input.UserInputType == Enum.UserInputType.MouseWheel then
+			if window.Visible and mouseOverTree() then setScroll(scrollY - input.Position.Z * ROW_H * 3) end
+		elseif input == touchInput then
+			local y = input.Position.Y
+			setScroll(scrollY - (y - touchLastY) / absScale())
+			touchLastY = y
+		elseif thumbInput and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local travel = TREE_H - scrollThumb.Size.Y.Offset
+			if travel > 0 then
+				local delta = (input.Position.Y - thumbStartY) / absScale()
+				setScroll(thumbStartScroll + delta * maxScroll() / travel)
+			end
+		end
+	end)
+
+	bind(userInputService.InputEnded, function(input)
+		if input == touchInput then touchInput = nil end
+		if input == thumbInput or (thumbInput and input.UserInputType == Enum.UserInputType.MouseButton1) then thumbInput = nil end
+	end)
 	bind(treeScroll:GetPropertyChangedSignal("AbsoluteSize"), function() renderRows() end)
 
 	bind(searchBox:GetPropertyChangedSignal("Text"), function()
