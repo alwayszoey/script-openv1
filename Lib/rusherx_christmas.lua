@@ -2194,6 +2194,97 @@ index3.Window = function(arg, arg2)
 			table.insert(bulbs, { object = bulb.Instance, bright = color, dim = color:Lerp(Color3.new(0, 0, 0), 0.6), phase = i * 1.3 })
 		end
 
+		-- Corner ornaments (santa hat, holly, gifts, mini tree) hanging over the frame edges.
+		items.XmasCorners = index5:Create("Frame", {
+			Parent = items.MainFrame.Instance, BackgroundTransparency = 1, ClipsDescendants = false, ZIndex = 3,
+			Size = UDim2.new(1, 0, 1, 0),
+		})
+		local corners = items.XmasCorners.Instance
+
+		local function ornamentBase(anchor, position, size)
+			local base = index5:Create("Frame", {
+				Parent = corners, BackgroundTransparency = 1, AnchorPoint = anchor, Position = position, Size = size, ZIndex = 3,
+			})
+			return base.Instance
+		end
+
+		-- Santa hat, top-left.
+		do
+			local hat = ornamentBase(Vector2.new(0, 0), UDim2.new(0, -8, 0, -20), UDim2.new(0, 40, 0, 36))
+			local body = index5:Create("Frame", {
+				Parent = hat, BackgroundColor3 = XMAS_RED, Rotation = -18, ZIndex = 3,
+				Position = UDim2.new(0, 2, 0, 8), Size = UDim2.new(0, 28, 0, 16),
+			})
+			index5:Create("UICorner", { Parent = body.Instance, CornerRadius = UDim.new(1, 0) })
+			local trim = index5:Create("Frame", {
+				Parent = hat, BackgroundColor3 = XMAS_WHITE, Rotation = -18, ZIndex = 3,
+				Position = UDim2.new(0, 0, 0, 20), Size = UDim2.new(0, 30, 0, 8),
+			})
+			index5:Create("UICorner", { Parent = trim.Instance, CornerRadius = UDim.new(1, 0) })
+			local pom = index5:Create("Frame", { Parent = hat, BackgroundColor3 = XMAS_WHITE, Size = UDim2.new(0, 9, 0, 9), ZIndex = 3 })
+			index5:Create("UICorner", { Parent = pom.Instance, CornerRadius = UDim.new(1, 0) })
+		end
+
+		-- Holly sprig, top-right.
+		do
+			local holly = ornamentBase(Vector2.new(1, 0), UDim2.new(1, 8, 0, -12), UDim2.new(0, 36, 0, 24))
+			local leafPositions = { { UDim2.new(0, 0, 0, 6), -25 }, { UDim2.new(0, 14, 0, 6), 25 } }
+			for _, leaf in leafPositions do
+				local leafFrame = index5:Create("Frame", {
+					Parent = holly, BackgroundColor3 = XMAS_GREEN, Rotation = leaf[2], ZIndex = 3,
+					Position = leaf[1], Size = UDim2.new(0, 18, 0, 10),
+				})
+				index5:Create("UICorner", { Parent = leafFrame.Instance, CornerRadius = UDim.new(1, 0) })
+			end
+			for _, berryX in { 10, 16, 22 } do
+				local berry = index5:Create("Frame", {
+					Parent = holly, BackgroundColor3 = XMAS_RED, ZIndex = 4,
+					Position = UDim2.new(0, berryX, 0, 14), Size = UDim2.new(0, 6, 0, 6),
+				})
+				index5:Create("UICorner", { Parent = berry.Instance, CornerRadius = UDim.new(1, 0) })
+			end
+		end
+
+		-- Wrapped gifts, bottom-left.
+		do
+			local giftColors = { XMAS_RED, XMAS_GREEN }
+			for i, color in giftColors do
+				local box = ornamentBase(Vector2.new(0, 1), UDim2.new(0, -4 + (i - 1) * 20, 1, 4), UDim2.new(0, 18, 0, 16))
+				box.BackgroundColor3 = color
+				box.BackgroundTransparency = 0
+				index5:Create("UICorner", { Parent = box, CornerRadius = UDim.new(0, 3) })
+				index5:Create("Frame", {
+					Parent = box, BackgroundColor3 = XMAS_GOLD, ZIndex = 4,
+					Position = UDim2.new(0.5, -2, 0, 0), Size = UDim2.new(0, 3, 1, 0),
+				})
+				index5:Create("Frame", {
+					Parent = box, BackgroundColor3 = XMAS_GOLD, ZIndex = 4,
+					Position = UDim2.new(0, 0, 0.5, -1), Size = UDim2.new(1, 0, 0, 3),
+				})
+			end
+		end
+
+		-- Mini pine tree, bottom-right.
+		do
+			local tree = ornamentBase(Vector2.new(1, 1), UDim2.new(1, 4, 1, 4), UDim2.new(0, 26, 0, 36))
+			local tiers = { { 24, 0 }, { 18, 8 }, { 12, 16 }, { 6, 24 } }
+			for _, tier in tiers do
+				local piece = index5:Create("Frame", {
+					Parent = tree, BackgroundColor3 = XMAS_GREEN, ZIndex = 3,
+					Position = UDim2.new(0.5, -tier[1] / 2, 0, tier[2]), Size = UDim2.new(0, tier[1], 0, 9),
+				})
+				index5:Create("UICorner", { Parent = piece.Instance, CornerRadius = UDim.new(0, 2) })
+			end
+			index5:Create("Frame", {
+				Parent = tree, BackgroundColor3 = Color3.fromRGB(92, 58, 34), ZIndex = 3,
+				Position = UDim2.new(0.5, -3, 0, 30), Size = UDim2.new(0, 6, 0, 6),
+			})
+			local star = index5:Create("Frame", {
+				Parent = tree, BackgroundColor3 = XMAS_GOLD, Rotation = 45, ZIndex = 4,
+				Position = UDim2.new(0.5, -4, 0, -6), Size = UDim2.new(0, 8, 0, 8),
+			})
+		end
+
 		-- Red/green border that slowly rotates.
 		items.XmasStroke = index5:Create("UIStroke", {
 			Parent = items.MainFrame.Instance, Thickness = 1.5, Color = XMAS_WHITE, ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
