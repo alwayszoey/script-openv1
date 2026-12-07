@@ -6,6 +6,7 @@ local runService = game:GetService("RunService")
 local userInputService = game:GetService("UserInputService")
 local httpService = game:GetService("HttpService")
 local collectionService = game:GetService("CollectionService")
+local tweenService = game:GetService("TweenService")
 
 -- Constants.
 local SCRIPT_NAME = "RusherX"
@@ -32,6 +33,9 @@ if env.UiLib and env.UiLib.Unload then
 end
 if env.RusherXExplorer and env.RusherXExplorer.destroy then
 	pcall(env.RusherXExplorer.destroy)
+end
+if env.RusherXDock and env.RusherXDock.destroy then
+	pcall(env.RusherXDock.destroy)
 end
 env.RusherXGen = (env.RusherXGen or 0) + 1
 local myGen = env.RusherXGen
@@ -477,19 +481,103 @@ end
 ----------------------------------------------------------------------
 -- Object Explorer (Dex-style): tree, search, filters, properties, source, log, pick
 ----------------------------------------------------------------------
-local EX = {
-	bg = Color3.fromRGB(9, 13, 23),
-	panel = Color3.fromRGB(13, 19, 33),
-	field = Color3.fromRGB(19, 27, 46),
-	selected = Color3.fromRGB(20, 46, 80),
-	stroke = Color3.fromRGB(34, 46, 74),
-	text = Color3.fromRGB(226, 232, 244),
-	dim = Color3.fromRGB(122, 134, 158),
-	accent = Color3.fromRGB(24, 150, 255),
-	good = Color3.fromRGB(94, 224, 190),
-	link = Color3.fromRGB(125, 165, 255),
-	iconTint = Color3.fromRGB(150, 172, 210),
+-- Palette is read from the library theme so the Explorer always matches the main window.
+local EX = {}
+local EX_COLOR_PROPS = {
+	BackgroundColor3 = true, TextColor3 = true, ImageColor3 = true, Color = true, FillColor = true,
+	OutlineColor = true, PlaceholderColor3 = true, ScrollBarImageColor3 = true,
 }
+local themed = setmetatable({}, { __mode = "k" })    -- object -> { property = paletteKey }
+local gradients = setmetatable({}, { __mode = "k" }) -- gradients that follow Accent / AccentGradient
+local fonts = setmetatable({}, { __mode = "k" })     -- text object -> "regular" | "bold"
+local themeHooks = {}                                 -- extra repaint callbacks
+
+local function themeColor(name, fallback)
+	local value = Library.Theme and Library.Theme[name]
+	return typeof(value) == "Color3" and value or fallback
+end
+
+local function rebuildPalette()
+	local background = themeColor("Background", Color3.fromRGB(12, 12, 14))
+	local textColor = themeColor("Text", Color3.fromRGB(235, 235, 235))
+	local accent = themeColor("Accent", Color3.fromRGB(255, 0, 0))
+	EX.bg = background
+	EX.panel = themeColor("Section Background 2", Color3.fromRGB(14, 14, 16))
+	EX.field = themeColor("Section Top", Color3.fromRGB(28, 26, 32))
+	EX.element = themeColor("Element", Color3.fromRGB(16, 16, 18))
+	EX.selected = accent:Lerp(background, 0.82)
+	EX.stroke = themeColor("Outline", Color3.fromRGB(25, 25, 28))
+	EX.text = textColor
+	EX.dim = textColor:Lerp(background, 0.5)
+	EX.accent = accent
+	EX.good = Color3.fromRGB(110, 220, 140)
+	EX.link = accent:Lerp(textColor, 0.35)
+	EX.iconTint = textColor:Lerp(background, 0.3)
+end
+rebuildPalette()
+
+local function accentSequence()
+	return ColorSequence.new({
+		ColorSequenceKeypoint.new(0, themeColor("Accent", Color3.fromRGB(255, 0, 0))),
+		ColorSequenceKeypoint.new(1, themeColor("AccentGradient", Color3.fromRGB(183, 115, 115))),
+	})
+end
+
+local FALLBACK_FONT = "rbxasset://fonts/families/GothamSSJ.json"
+
+local function regularFont()
+	return Library.Font or Font.new(FALLBACK_FONT)
+end
+
+local function boldFont()
+	local base = Library.Font
+	if base then return Font.new(base.Family, Enum.FontWeight.Bold, base.Style) end
+	return Font.new(FALLBACK_FONT, Enum.FontWeight.Bold)
+end
+
+-- Remember which palette entry a color came from so theme changes can repaint it.
+local function trackColor(object, property, value)
+	if typeof(value) ~= "Color3" then return end
+	for key, color in pairs(EX) do
+		if color == value then
+			themed[object] = themed[object] or {}
+			themed[object][property] = key
+			return
+		end
+	end
+end
+
+local function repaintTheme()
+	rebuildPalette()
+	for object, props in pairs(themed) do
+		for property, key in pairs(props) do
+			pcall(function() object[property] = EX[key] end)
+		end
+	end
+	for gradient in pairs(gradients) do
+		pcall(function() gradient.Color = accentSequence() end)
+	end
+	for _, hook in ipairs(themeHooks) do pcall(hook) end
+end
+
+-- Follow live theme and font changes made from the library settings page.
+local originalChangeTheme = Library.ChangeTheme
+if type(originalChangeTheme) == "function" then
+	Library.ChangeTheme = function(self, ...)
+		originalChangeTheme(self, ...)
+		repaintTheme()
+	end
+end
+
+local originalUpdateText = Library.UpdateText
+if type(originalUpdateText) == "function" then
+	Library.UpdateText = function(self, ...)
+		originalUpdateText(self, ...)
+		for object, weight in pairs(fonts) do
+			pcall(function() object.FontFace = weight == "bold" and boldFont() or regularFont() end)
+		end
+	end
+end
 
 local EX_ICONS = {
 	["chevron-right"] = "rbxassetid://92473583511724", ["chevron-down"] = "rbxassetid://134243273101015",
@@ -565,13 +653,30 @@ local function make(className, props, parent)
 	local object = Instance.new(className)
 	if object:IsA("GuiObject") then object.BorderSizePixel = 0 end
 	if object:IsA("GuiButton") then object.AutoButtonColor = false end
-	if object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox") then
-		object.Font = Enum.Font.Gotham
+	local isText = object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox")
+	if isText then
+		object.FontFace = regularFont()
+		fonts[object] = "regular"
 		object.TextSize = 12
 		object.TextColor3 = EX.text
 	end
 	if className == "TextLabel" or className == "ImageLabel" then object.BackgroundTransparency = 1 end
-	for key, value in pairs(props) do object[key] = value end
+	for key, value in pairs(props) do
+		if key == "Font" and value == Enum.Font.GothamBold then
+			object.FontFace = boldFont()
+			fonts[object] = "bold"
+		elseif key == "Font" then
+			object.Font = value
+			fonts[object] = nil
+		else
+			object[key] = value
+		end
+	end
+	-- Track palette-backed colors for live theme repaint.
+	if isText then trackColor(object, "TextColor3", object.TextColor3) end
+	for key, value in pairs(props) do
+		if EX_COLOR_PROPS[key] then trackColor(object, key, value) end
+	end
 	object.Parent = parent
 	return object
 end
@@ -582,6 +687,126 @@ end
 
 local function outline(object)
 	return make("UIStroke", { Color = EX.stroke, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, object)
+end
+
+local function getGuiParent()
+	local holder = Library.Holder and Library.Holder.Instance
+	if holder and holder.Parent then return holder.Parent end
+	local ok, hui = pcall(function() return gethui() end)
+	return ok and hui or game:GetService("CoreGui")
+end
+
+-- Header buttons share the library look: Element fill with an accent sweep on hover.
+local SWEEP_TWEEN = TweenInfo.new(0.45, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+
+local function drawCloseIcon(button, zIndex)
+	make("ImageLabel", {
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(11, 11),
+		Image = "rbxassetid://130510492706892", ImageColor3 = EX.text, ImageTransparency = 0.3, ZIndex = zIndex,
+	}, button)
+end
+
+local function drawMinimizeIcon(button, zIndex)
+	local bar = make("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(12, 2),
+		BackgroundColor3 = EX.text, BackgroundTransparency = 0.3, ZIndex = zIndex,
+	}, button)
+	round(bar, 1)
+end
+
+---Create a 32x32 header button at the top-right of a window.
+---@param parent Instance
+---@param offsetX number
+---@param drawIcon function
+---@param zIndex number?
+---@return TextButton
+local function createHeaderButton(parent, offsetX, drawIcon, zIndex)
+	local layer = zIndex or 2
+	local button = make("TextButton", {
+		AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, offsetX, 0, 11), Size = UDim2.fromOffset(32, 32),
+		BackgroundColor3 = EX.element, BackgroundTransparency = 0.2, Text = "", ZIndex = layer,
+	}, parent)
+	round(button, 7)
+
+	local sweep = make("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(0, 0),
+		BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 1, ZIndex = layer,
+	}, button)
+	round(sweep, 7)
+	gradients[make("UIGradient", { Rotation = -115, Color = accentSequence() }, sweep)] = true
+
+	drawIcon(button, layer + 1)
+
+	button.MouseEnter:Connect(function()
+		tweenService:Create(sweep, SWEEP_TWEEN, { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 0 }):Play()
+	end)
+	button.MouseLeave:Connect(function()
+		tweenService:Create(sweep, SWEEP_TWEEN, { Size = UDim2.fromOffset(0, 0), BackgroundTransparency = 1 }):Play()
+	end)
+	return button
+end
+
+-- Shared dock: minimized windows show up here as small pills under the floating button.
+local Dock = {}
+local dockGui, dockHolder
+
+local function ensureDock()
+	if dockGui and dockGui.Parent then return end
+	dockGui = make("ScreenGui", {
+		Name = "RusherXDock", ResetOnSpawn = false, DisplayOrder = 1000, IgnoreGuiInset = true,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	}, getGuiParent())
+	dockHolder = make("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 82), Size = UDim2.fromOffset(0, 32),
+		AutomaticSize = Enum.AutomaticSize.X, BackgroundTransparency = 1,
+	}, dockGui)
+	make("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6),
+		HorizontalAlignment = Enum.HorizontalAlignment.Center, SortOrder = Enum.SortOrder.LayoutOrder,
+	}, dockHolder)
+end
+
+---Add a pill that restores a minimized window.
+---@param label string
+---@param onRestore function
+function Dock.add(label, onRestore)
+	ensureDock()
+	local pill = make("TextButton", {
+		AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, 32), BackgroundColor3 = EX.element,
+		BackgroundTransparency = 0.2, Text = label, TextSize = 14, Visible = false,
+	}, dockHolder)
+	round(pill, 7)
+	make("UIPadding", { PaddingLeft = UDim.new(0, 14), PaddingRight = UDim.new(0, 14) }, pill)
+	round(make("Frame", {
+		AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, 0), Size = UDim2.new(1, 0, 0, 2),
+		BackgroundColor3 = EX.accent,
+	}, pill), 1)
+	pill.Activated:Connect(onRestore)
+	return {
+		show = function() pill.Visible = true end,
+		hide = function() pill.Visible = false end,
+		destroy = function() pill:Destroy() end,
+	}
+end
+
+function Dock.destroy()
+	if dockGui then
+		dockGui:Destroy()
+		dockGui = nil
+	end
+end
+env.RusherXDock = Dock
+
+-- Closing the library also tears down the Explorer and the dock.
+local originalUnload = Library.Unload
+if type(originalUnload) == "function" then
+	Library.Unload = function(self, ...)
+		pcall(function()
+			if env.RusherXExplorer then env.RusherXExplorer.destroy() end
+		end)
+		pcall(Dock.destroy)
+		return originalUnload(self, ...)
+	end
 end
 
 -- Data2Code gives readable, paste-runnable output for complex values.
@@ -806,6 +1031,7 @@ local function createExplorer()
 
 	-- State.
 	local ROW_H = 22
+	local TREE_H = 410 -- local height of the tree scroll area
 	local selected = nil
 	local activeTab = "Properties"
 	local filterName = "All"
@@ -829,32 +1055,65 @@ local function createExplorer()
 	----------------------------------------------------------------
 	-- GUI skeleton
 	----------------------------------------------------------------
-	local okHui, hui = pcall(function() return gethui() end)
 	local gui = make("ScreenGui", {
 		Name = "RusherXExplorer", ResetOnSpawn = false, DisplayOrder = 999, IgnoreGuiInset = true,
 		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-	}, okHui and hui or game:GetService("CoreGui"))
+	}, getGuiParent())
+	if type(Library.Extra) == "table" then table.insert(Library.Extra, { Instance = gui }) end
 
-	local main = make("Frame", {
-		Name = "Main", Size = UDim2.fromOffset(800, 540), Position = UDim2.new(0.5, 0, 0.5, 0),
-		AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = EX.bg, Visible = false, Active = true,
-	}, gui)
-	round(main, 8)
-	outline(main)
-
+	-- Same chrome as the main window: glass background, small corners, UIScale, header with title.
+	local WINDOW_W, WINDOW_H, HEADER_H = 800, 565, 55
 	local camera = workspace.CurrentCamera
 	local viewport = camera and camera.ViewportSize or Vector2.new(1280, 720)
-	make("UIScale", { Scale = math.clamp(math.min(viewport.X / 840, viewport.Y / 580), 0.5, 1) }, main)
+	local fitScale = math.max(0.4, math.min(
+		userInputService.TouchEnabled and 0.7 or 0.875, viewport.X / (WINDOW_W + 40), viewport.Y / (WINDOW_H + 40)
+	))
 
-	local strip = make("Frame", { Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1 }, main)
+	local window = make("Frame", {
+		Name = "Window", Size = UDim2.fromOffset(WINDOW_W, WINDOW_H), BackgroundColor3 = EX.bg, BackgroundTransparency = 0.12,
+		Position = UDim2.fromOffset((viewport.X - WINDOW_W * fitScale) / 2, (viewport.Y - WINDOW_H * fitScale) / 2),
+		Visible = false, Active = true,
+	}, gui)
+	round(window, 4)
+	local windowScale = make("UIScale", { Scale = fitScale }, window)
+	make("Frame", {
+		Position = UDim2.fromOffset(0, HEADER_H), Size = UDim2.new(1, 0, 1, -HEADER_H),
+		BackgroundColor3 = EX.bg, BackgroundTransparency = 0.75,
+	}, window)
+
+	-- Body keeps the original 800x540 layout coordinates; every panel below is parented to it.
+	local main = make("Frame", {
+		Name = "Body", Position = UDim2.fromOffset(0, HEADER_H - 30), Size = UDim2.fromOffset(800, 540),
+		BackgroundTransparency = 1,
+	}, window)
+
+	local strip = make("Frame", { Size = UDim2.new(1, 0, 0, HEADER_H), BackgroundTransparency = 1 }, window)
+	local logo = make("ImageLabel", {
+		Position = UDim2.fromOffset(12, 12), Size = UDim2.fromOffset(35, 35), Image = "rbxassetid://" .. WINDOW_ICON,
+		ScaleType = Enum.ScaleType.Fit, ImageColor3 = Color3.new(1, 1, 1),
+	}, window)
+	gradients[make("UIGradient", { Rotation = -115, Color = accentSequence() }, logo)] = true
 	make("TextLabel", {
-		Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -50, 1, 0), Text = "Explorer",
-		Font = Enum.Font.GothamBold, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
-	}, strip)
-	local closeButton = make("ImageButton", {
-		Position = UDim2.new(1, -28, 0, 5), Size = UDim2.fromOffset(20, 20), BackgroundTransparency = 1,
-		Image = EX_ICONS["x"], ImageColor3 = EX.dim,
-	}, strip)
+		Position = UDim2.fromOffset(52, 13), Size = UDim2.fromOffset(360, 15), Text = SCRIPT_NAME, TextSize = 16,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, window)
+	make("TextLabel", {
+		Position = UDim2.fromOffset(52, 30), Size = UDim2.fromOffset(360, 15), Text = L("Tab4"), TextSize = 14,
+		TextTransparency = 0.4, TextXAlignment = Enum.TextXAlignment.Left,
+	}, window)
+
+	local closeButton = createHeaderButton(window, -14, drawCloseIcon)
+	local minimizeButton = createHeaderButton(window, -56, drawMinimizeIcon)
+
+	local resizeButton = make("TextButton", {
+		AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -6, 1, -6), Size = UDim2.fromOffset(20, 20),
+		BackgroundColor3 = EX.element, BackgroundTransparency = 1, Text = "",
+	}, window)
+	round(resizeButton, 6)
+	make("ImageLabel", {
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(12, 12),
+		Image = "rbxassetid://117298577948096", ImageColor3 = EX.text, ImageTransparency = 0.3,
+	}, resizeButton)
 
 	-- Left column: search, filter chips, tree.
 	local searchHolder = make("Frame", {
@@ -905,9 +1164,10 @@ local function createExplorer()
 	styleChips()
 
 	local treeScroll = make("ScrollingFrame", {
-		Position = UDim2.fromOffset(8, 102), Size = UDim2.fromOffset(280, 410), BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(8, 102), Size = UDim2.fromOffset(280, TREE_H), BackgroundTransparency = 1,
 		ScrollBarThickness = 3, ScrollBarImageColor3 = EX.stroke, CanvasSize = UDim2.new(),
 		ScrollingDirection = Enum.ScrollingDirection.Y, ClipsDescendants = true,
+		ElasticBehavior = Enum.ElasticBehavior.Never,
 	}, main)
 
 	local statusLeft = make("TextLabel", {
@@ -915,7 +1175,7 @@ local function createExplorer()
 		TextXAlignment = Enum.TextXAlignment.Left, Text = "",
 	}, main)
 	make("TextLabel", {
-		Position = UDim2.fromOffset(296, 516), Size = UDim2.fromOffset(496, 18), TextColor3 = EX.dim, TextSize = 11,
+		Position = UDim2.fromOffset(296, 516), Size = UDim2.fromOffset(468, 18), TextColor3 = EX.dim, TextSize = 11,
 		TextXAlignment = Enum.TextXAlignment.Right, Text = L("ExHint"),
 	}, main)
 
@@ -1040,6 +1300,16 @@ local function createExplorer()
 		walk(rootNode.children or {})
 	end
 
+	-- CanvasPosition is in screen pixels while rows are laid out in local (UIScale'd) units.
+	local function scrollScale()
+		local height = treeScroll.AbsoluteSize.Y
+		return height > 0 and height / TREE_H or 1
+	end
+
+	local function scrollOffset()
+		return treeScroll.CanvasPosition.Y / scrollScale()
+	end
+
 	local function searchActive()
 		return searchBox.Text ~= "" or filterName ~= "All"
 	end
@@ -1057,7 +1327,7 @@ local function createExplorer()
 	end
 
 	function renderRows()
-		local first = math.floor(treeScroll.CanvasPosition.Y / ROW_H) + 1
+		local first = math.max(1, math.floor(scrollOffset() / ROW_H) + 1)
 		for index, row in ipairs(pool) do
 			local node = shown[first + index - 1]
 			row.node = node
@@ -1083,7 +1353,7 @@ local function createExplorer()
 					local parent = inst.Parent
 					suffix ..= parent and ("  ·  " .. parent.Name) or ""
 				end
-				row.label.Text = richEscape(okName and name or "?") .. '  <font color="#7a869e" size="11">' .. richEscape(suffix) .. "</font>"
+				row.label.Text = richEscape(okName and name or "?") .. string.format('  <font color="#%s" size="11">', EX.dim:ToHex()) .. richEscape(suffix) .. "</font>"
 			else
 				row.frame.Visible = false
 			end
@@ -1105,16 +1375,16 @@ local function createExplorer()
 		for index, node in ipairs(shown) do
 			if node.inst == inst then
 				local top = (index - 1) * ROW_H
-				local view = treeScroll.AbsoluteWindowSize.Y
-				if view <= 0 then view = 410 end
-				local current = treeScroll.CanvasPosition.Y
+				local current = scrollOffset()
+				local target
 				if center then
-					treeScroll.CanvasPosition = Vector2.new(0, math.max(0, top - view / 2))
+					target = math.max(0, top - TREE_H / 2)
 				elseif top < current then
-					treeScroll.CanvasPosition = Vector2.new(0, top)
-				elseif top + ROW_H > current + view then
-					treeScroll.CanvasPosition = Vector2.new(0, top + ROW_H - view)
+					target = top
+				elseif top + ROW_H > current + TREE_H then
+					target = top + ROW_H - TREE_H
 				end
+				if target then treeScroll.CanvasPosition = Vector2.new(0, target * scrollScale()) end
 				break
 			end
 		end
@@ -1262,6 +1532,7 @@ local function createExplorer()
 		end)
 	end
 	bind(treeScroll:GetPropertyChangedSignal("CanvasPosition"), function() renderRows() end)
+	bind(treeScroll:GetPropertyChangedSignal("AbsoluteSize"), function() renderRows() end)
 
 	bind(searchBox:GetPropertyChangedSignal("Text"), function()
 		if suppressSearch then return end
@@ -1457,7 +1728,7 @@ local function createExplorer()
 				make("TextLabel", {
 					AutomaticSize = Enum.AutomaticSize.XY, Size = UDim2.new(0, 0, 0, 0), Text = table.concat(chunk, "\n"),
 					Font = Enum.Font.Code, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left,
-					TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = Color3.fromRGB(200, 212, 235),
+					TextYAlignment = Enum.TextYAlignment.Top, TextColor3 = EX.text,
 				}, contentScroll)
 				chunk = {}
 			end
@@ -1743,30 +2014,73 @@ local function createExplorer()
 	----------------------------------------------------------------
 	-- Window, input, pick mode
 	----------------------------------------------------------------
+	local dockEntry = Dock.add(L("Tab4"), function() ex.restore() end)
+
 	local function setVisible(state)
-		if main.Visible == state then return end
-		main.Visible = state
+		ex.minimized = false
+		dockEntry.hide()
+		if window.Visible == state then return end
+		window.Visible = state
 		if not state then menu.Visible = false end
 		if ex.onVisibility then pcall(ex.onVisibility, state) end
 	end
 
 	function ex.show() setVisible(true) end
 	function ex.hide() setVisible(false) end
-	function ex.toggle() setVisible(not main.Visible) end
-	bind(closeButton.MouseButton1Click, function() setVisible(false) end)
+	function ex.toggle() setVisible(not window.Visible) end
+
+	-- Minimize keeps the toggle state: the window only moves to the dock.
+	function ex.minimize()
+		if not window.Visible then return end
+		ex.minimized = true
+		menu.Visible = false
+		window.Visible = false
+		dockEntry.show()
+	end
+
+	function ex.restore()
+		ex.minimized = false
+		dockEntry.hide()
+		window.Visible = true
+	end
+
+	bind(closeButton.Activated, function() setVisible(false) end)
+	bind(minimizeButton.Activated, function() ex.minimize() end)
+
+	-- Corner handle scales the whole window, like the main window.
+	local resizing, resizeOrigin, resizeScale, resizeSize = false, nil, 1, nil
+	bind(resizeButton.InputBegan, function(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+		resizing = true
+		resizeOrigin = userInputService:GetMouseLocation()
+		resizeScale = windowScale.Scale
+		resizeSize = Vector2.new(window.AbsoluteSize.X / resizeScale, window.AbsoluteSize.Y / resizeScale)
+	end)
+	bind(userInputService.InputChanged, function(input)
+		if not resizing then return end
+		if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then return end
+		local location = userInputService:GetMouseLocation()
+		local delta = ((location.X - resizeOrigin.X) / resizeSize.X + (location.Y - resizeOrigin.Y) / resizeSize.Y) / 2
+		windowScale.Scale = math.clamp(resizeScale + delta, 0.4, 2.5)
+	end)
+	bind(userInputService.InputEnded, function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			resizing = false
+		end
+	end)
 
 	local dragging, dragStart, startPosition = false, nil, nil
 	bind(strip.InputBegan, function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			dragging = true
 			dragStart = input.Position
-			startPosition = main.Position
+			startPosition = window.Position
 		end
 	end)
 	bind(userInputService.InputChanged, function(input)
 		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
 			local delta = input.Position - dragStart
-			main.Position = UDim2.new(startPosition.X.Scale, startPosition.X.Offset + delta.X, startPosition.Y.Scale, startPosition.Y.Offset + delta.Y)
+			window.Position = UDim2.new(startPosition.X.Scale, startPosition.X.Offset + delta.X, startPosition.Y.Scale, startPosition.Y.Offset + delta.Y)
 		end
 	end)
 	bind(userInputService.InputEnded, function(input)
@@ -1777,7 +2091,7 @@ local function createExplorer()
 
 	local function mouseOverWindow()
 		local position = userInputService:GetMouseLocation()
-		local origin, size = main.AbsolutePosition, main.AbsoluteSize
+		local origin, size = window.AbsolutePosition, window.AbsoluteSize
 		return position.X >= origin.X and position.X <= origin.X + size.X and position.Y >= origin.Y and position.Y <= origin.Y + size.Y
 	end
 
@@ -1805,7 +2119,7 @@ local function createExplorer()
 
 	bind(runService.RenderStepped, function()
 		if not picking then return end
-		if main.Visible and mouseOverWindow() then
+		if window.Visible and mouseOverWindow() then
 			pickHighlight.Adornee = nil
 			return
 		end
@@ -1819,7 +2133,7 @@ local function createExplorer()
 				ex.toggle()
 				return
 			end
-			if not main.Visible or userInputService:GetFocusedTextBox() or not mouseOverWindow() then return end
+			if not window.Visible or userInputService:GetFocusedTextBox() or not mouseOverWindow() then return end
 			local key = input.KeyCode
 			if key == Enum.KeyCode.Down then
 				moveSelection(1)
@@ -1876,8 +2190,22 @@ local function createExplorer()
 		liveConns[2] = game.DescendantRemoving:Connect(mark)
 	end
 
+	local function onThemeChanged()
+		styleChips()
+		styleTabs()
+		renderRows()
+	end
+	themeHooks[#themeHooks + 1] = onThemeChanged
+
 	function ex.destroy()
 		alive = false
+		pcall(dockEntry.destroy)
+		for index, hook in ipairs(themeHooks) do
+			if hook == onThemeChanged then
+				table.remove(themeHooks, index)
+				break
+			end
+		end
 		for _, connection in ipairs(conns) do pcall(function() connection:Disconnect() end) end
 		for _, connection in ipairs(liveConns) do pcall(function() connection:Disconnect() end) end
 		if selectedConn then pcall(function() selectedConn:Disconnect() end) end
@@ -1888,7 +2216,7 @@ local function createExplorer()
 	task.spawn(function()
 		while alive and env.RusherXGen == myGen do
 			task.wait(0.5)
-			if main.Visible then
+			if window.Visible then
 				if activeTab == "Properties" or activeTab == "Attributes" then
 					for _, liveRow in ipairs(liveRows) do
 						local ok, value = pcall(liveRow.read)
@@ -1901,7 +2229,7 @@ local function createExplorer()
 			if live and next(dirty) then
 				for node in pairs(dirty) do buildChildren(node) end
 				table.clear(dirty)
-				if main.Visible then relayout() end
+				if window.Visible then relayout() end
 			end
 		end
 	end)
@@ -2205,7 +2533,16 @@ dumpSection:Button({
 dumpSection:Button({ Name = L("Cancel"), Callback = cancelJob })
 
 -- Tab 4: Object Explorer (Dex-style).
-local explorer = createExplorer()
+local okExplorer, explorer = xpcall(createExplorer, function(err)
+	warn("[RusherX] Explorer failed: " .. tostring(err))
+	warn(debug.traceback())
+	return err
+end)
+if not okExplorer then
+	-- Stub keeps the menu working when the Explorer window could not be built.
+	explorer = { show = function() end, hide = function() end, pick = function() end,
+		refresh = function() end, setLive = function() end, destroy = function() end }
+end
 env.RusherXExplorer = explorer
 
 local objectPage = Window:Page({ Name = L("Tab4"), Icon = icon("scan-search"), Columns = 2 })
@@ -2233,3 +2570,22 @@ objectSection:Button({ Name = L("ExHow"), Callback = function() notify(SCRIPT_NA
 pcall(function() Library:CreateSettingsPage(Window) end)
 
 pcall(function() Window:Init() end)
+
+-- Main window: minimize button beside the library header buttons, plus a dock pill to restore it.
+local okMinimize, minimizeError = pcall(function()
+	local mainFrame = Window.Items and Window.Items.MainFrame and Window.Items.MainFrame.Instance
+	local mainDock = Dock.add(SCRIPT_NAME, function() Window:SetOpen(true) end)
+
+	-- Keep the pill in sync with every way the window can open or close (button, keybind, floating button).
+	local originalSetOpen = Window.SetOpen
+	Window.SetOpen = function(self, isOpen)
+		originalSetOpen(self, isOpen)
+		if self.IsOpen then mainDock.hide() else mainDock.show() end
+	end
+
+	if mainFrame then
+		local mainMinimize = createHeaderButton(mainFrame, -140, drawMinimizeIcon, 2)
+		mainMinimize.Activated:Connect(function() Window:SetOpen(false) end)
+	end
+end)
+if not okMinimize then warn("[RusherX] Minimize setup failed: " .. tostring(minimizeError)) end
