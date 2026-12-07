@@ -2131,9 +2131,10 @@ index3.Window = function(arg, arg2)
 		end
 
 		-- Red radial glow, top-left corner (source asset is white, tinted red via ImageColor3).
+		-- Parented straight to MainFrame (not the clipped Christmas layer) so it doesn't get cut off.
 		local RADIAL_URL = "https://raw.githubusercontent.com/alwayszoey/script-openv1/main/assets/radial.png"
 		items.XmasGlow = index5:Create("ImageLabel", {
-			Parent = layer, AnchorPoint = Vector2.new(0, 0), Position = UDim2.new(0, -60, 0, -60),
+			Parent = items.MainFrame.Instance, AnchorPoint = Vector2.new(0, 0), Position = UDim2.new(0, -60, 0, -60),
 			Size = UDim2.new(0, 280, 0, 280), BackgroundTransparency = 1, ImageColor3 = XMAS_RED,
 			ImageTransparency = 0.1, ScaleType = Enum.ScaleType.Stretch, ZIndex = 1,
 		})
@@ -2156,7 +2157,7 @@ index3.Window = function(arg, arg2)
 		-- Falling snow.
 		local rng = Random.new()
 		local flakes = {}
-		for _ = 1, 30 do
+		for _ = 1, 50 do
 			local size = rng:NextInteger(2, 4)
 			local flake = index5:Create("Frame", {
 				Parent = layer, Size = UDim2.new(0, size, 0, size), BackgroundColor3 = XMAS_WHITE,
@@ -2264,6 +2265,43 @@ index3.Window = function(arg, arg2)
 			end
 		end
 
+		-- Snowman, bottom-left (next to the gifts).
+		do
+			local snowman = ornamentBase(Vector2.new(0, 1), UDim2.new(0, 44, 1, 2), UDim2.new(0, 22, 0, 34))
+			local bodyBottom = index5:Create("Frame", {
+				Parent = snowman, BackgroundColor3 = XMAS_WHITE, ZIndex = 3,
+				Position = UDim2.new(0.5, -11, 0, 16), Size = UDim2.new(0, 22, 0, 18),
+			})
+			index5:Create("UICorner", { Parent = bodyBottom.Instance, CornerRadius = UDim.new(1, 0) })
+			local bodyTop = index5:Create("Frame", {
+				Parent = snowman, BackgroundColor3 = XMAS_WHITE, ZIndex = 3,
+				Position = UDim2.new(0.5, -8, 0, 0), Size = UDim2.new(0, 16, 0, 16),
+			})
+			index5:Create("UICorner", { Parent = bodyTop.Instance, CornerRadius = UDim.new(1, 0) })
+			local hatBrim = index5:Create("Frame", {
+				Parent = snowman, BackgroundColor3 = Color3.fromRGB(20, 20, 20), ZIndex = 4,
+				Position = UDim2.new(0.5, -9, 0, -2), Size = UDim2.new(0, 18, 0, 3),
+			})
+			index5:Create("UICorner", { Parent = hatBrim.Instance, CornerRadius = UDim.new(1, 0) })
+			local hatTop = index5:Create("Frame", {
+				Parent = snowman, BackgroundColor3 = Color3.fromRGB(20, 20, 20), ZIndex = 4,
+				Position = UDim2.new(0.5, -6, 0, -10), Size = UDim2.new(0, 12, 0, 9),
+			})
+			index5:Create("UICorner", { Parent = hatTop.Instance, CornerRadius = UDim.new(0, 3) })
+			index5:Create("Frame", {
+				Parent = snowman, BackgroundColor3 = Color3.fromRGB(255, 140, 20), Rotation = 90, ZIndex = 4,
+				Position = UDim2.new(0.5, 1, 0, 7), Size = UDim2.new(0, 6, 0, 3),
+			})
+			local dots = { { 0.5, -3, 0, 4 }, { 0.5, 3, 0, 4 }, { 0.5, -3, 0, 20 }, { 0.5, 3, 0, 20 }, { 0.5, 0, 0, 25 } }
+			for _, dot in dots do
+				local coal = index5:Create("Frame", {
+					Parent = snowman, BackgroundColor3 = Color3.fromRGB(20, 20, 20), ZIndex = 4,
+					Position = UDim2.new(dot[1], dot[2], dot[3], dot[4]), Size = UDim2.new(0, 2, 0, 2),
+				})
+				index5:Create("UICorner", { Parent = coal.Instance, CornerRadius = UDim.new(1, 0) })
+			end
+		end
+
 		-- Mini pine tree, bottom-right.
 		do
 			local tree = ornamentBase(Vector2.new(1, 1), UDim2.new(1, 4, 1, 4), UDim2.new(0, 26, 0, 36))
@@ -2346,7 +2384,10 @@ index3.Window = function(arg, arg2)
 	})
 	items.CloseIcon:AddToTheme({ ImageColor3 = "Text" })
 	items.CloseButton:Connect("MouseButton1Down", function()
-		index3:Unload()
+		t19:SetOpen(false)
+		task.delay(0.28, function()
+			index3:Unload()
+		end)
 	end)
 	items.CloseIconAccent = index5:Create("Frame", {
 		Parent = items.CloseButton.Instance, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 0),
@@ -2443,6 +2484,23 @@ index3.Window = function(arg, arg2)
 		local accentGradient = index3.Theme.AccentGradient
 		return ColorSequence.new({ ColorSequenceKeypoint.new(0, index3.Theme.Accent), ColorSequenceKeypoint.new(1, accentGradient) })
 	end })
+	-- Minimize button: just hides the window (floating button brings it back), with the same pop animation as close.
+	items.MinimizeButton = index5:Create("TextButton", {
+		Parent = items.MainFrame.Instance, FontFace = index3.Font, TextColor3 = Color3.fromRGB(0, 0, 0), Text = "", AutoButtonColor = false,
+		AnchorPoint = Vector2.new(1, 0), BackgroundTransparency = 0.20000000298023224, Position = UDim2.new(1, -140, 0, 11),
+		Size = UDim2.new(0, 32, 0, 32), ZIndex = 2, TextSize = 14, BackgroundColor3 = Color3.fromRGB(27, 25, 29),
+	})
+	items.MinimizeButton:AddToTheme({ BackgroundColor3 = "Element" })
+	index5:Create("UICorner", { Parent = items.MinimizeButton.Instance, CornerRadius = UDim.new(0, 7) })
+	items.MinimizeIcon = index5:Create("Frame", {
+		Parent = items.MinimizeButton.Instance, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 0),
+		Size = UDim2.new(0, 11, 0, 2), ZIndex = 3, BackgroundTransparency = 0.3,
+	})
+	index5:Create("UICorner", { Parent = items.MinimizeIcon.Instance, CornerRadius = UDim.new(1, 0) })
+	items.MinimizeIcon:AddToTheme({ BackgroundColor3 = "Text" })
+	items.MinimizeButton:Connect("MouseButton1Down", function()
+		t19:SetOpen(false)
+	end)
 	items.SettingsButton = index5:Create("TextButton", {
 		Parent = items.MainFrame.Instance, FontFace = index3.Font, TextColor3 = Color3.fromRGB(0, 0, 0), Text = "", AutoButtonColor = false,
 		AnchorPoint = Vector2.new(1, 0), BackgroundTransparency = 0.20000000298023224, Position = UDim2.new(1, -98, 0, 11),
@@ -2938,7 +2996,8 @@ index3.Window = function(arg, arg2)
 		Callback = function() end,
 	})
 	t19.Items = items
-	local b19 = false
+	local baseFrameScale = items.UIScale.Instance.Scale
+	local openGeneration = 0
 	t19.SetCenter = function()
 		local absolutePosition = items.MainFrame.Instance.AbsolutePosition
 		task.wait()
@@ -2946,14 +3005,17 @@ index3.Window = function(arg, arg2)
 		items.MainFrame.Instance.Position = UDim2.new(0, absolutePosition.X, 0, absolutePosition.Y)
 	end
 	t19.SetOpen = function(arg3, isOpen)
-		if b19 then
-			return
-		end
+		-- Generation token instead of a hard lock, so a quick close-then-reopen (or the
+		-- reverse) can no longer get silently ignored and leave the window stuck hidden.
+		openGeneration = openGeneration + 1
+		local myGeneration = openGeneration
 		t19.IsOpen = isOpen
-		b19 = true
 		if t19.IsOpen then
 			items.MainFrame.Instance.Visible = true
 		end
+		items.UIScale:Tween(TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+			Scale = isOpen and baseFrameScale or baseFrameScale * 0.85,
+		})
 		local descendants = items.MainFrame.Instance:GetDescendants()
 		table.insert(descendants, items.MainFrame.Instance)
 		local v80 = nil
@@ -2969,9 +3031,13 @@ index3.Window = function(arg, arg2)
 				end
 			end
 		end
+		if not v80 then
+			return
+		end
 		v80.Tween.Completed:Connect(function()
-			b19 = false
-			items.MainFrame.Instance.Visible = t19.IsOpen
+			if myGeneration == openGeneration then
+				items.MainFrame.Instance.Visible = t19.IsOpen
+			end
 		end)
 	end
 	items.FloatingButton:Connect("InputBegan", function(arg3)
@@ -3091,13 +3157,13 @@ index3.Page = function(arg, arg2)
 		t19.ColumnsData[i] = tween
 	end
 	t19.Items = items
-	local b15 = false
+	local turnGeneration = 0
 	t19.Turn = function(arg3, active)
-		if b15 then
-			return
-		end
+		-- Generation token instead of a hard lock, so clicking pages quickly (e.g. right
+		-- after closing Settings) can no longer get silently ignored and leave a page stuck invisible.
+		turnGeneration = turnGeneration + 1
+		local myGeneration = turnGeneration
 		t19.Active = active
-		b15 = true
 		items.Page.Instance.Visible = active
 		items.Page.Instance.Parent = active and t19.Window.Items.Content.Instance or index3.UnusedHolder.Instance
 		if t19.Active then
@@ -3129,11 +3195,12 @@ index3.Page = function(arg, arg2)
 			end
 		end
 		if not v83 then
-			b15 = false
 			return
 		end
 		index3:Connect(v83.Tween.Completed, function()
-			b15 = false
+			if myGeneration == turnGeneration then
+				items.Page.Instance.Visible = t19.Active
+			end
 		end)
 	end
 	items.Inactive:Connect("MouseButton1Down", function()
