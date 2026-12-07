@@ -143,10 +143,10 @@ local keyNames = {
 
 index3.Theme = table.clone(({
 	Preset = {
-		AccentGradient = Color3.fromRGB(255, 196, 86), ["Background 2"] = Color3.fromRGB(9, 22, 16),
-		Background = Color3.fromRGB(12, 30, 22), Text = Color3.fromRGB(250, 243, 232), Outline = Color3.fromRGB(38, 74, 54),
-		["Section Top"] = Color3.fromRGB(26, 54, 40), ["Section Background"] = Color3.fromRGB(10, 24, 18),
-		["Section Background 2"] = Color3.fromRGB(14, 34, 25), Accent = Color3.fromRGB(214, 40, 49), Element = Color3.fromRGB(20, 44, 33),
+		AccentGradient = Color3.fromRGB(255, 196, 86), ["Background 2"] = Color3.fromRGB(6, 6, 6),
+		Background = Color3.fromRGB(10, 10, 10), Text = Color3.fromRGB(250, 243, 232), Outline = Color3.fromRGB(40, 40, 40),
+		["Section Top"] = Color3.fromRGB(22, 22, 22), ["Section Background"] = Color3.fromRGB(14, 14, 14),
+		["Section Background 2"] = Color3.fromRGB(18, 18, 18), Accent = Color3.fromRGB(214, 40, 49), Element = Color3.fromRGB(26, 26, 26),
 	},
 	}).Preset)
 index3.EnsureFolders = function(arg)
@@ -2129,6 +2129,15 @@ index3.Window = function(arg, arg2)
 				end
 			end)
 		end
+
+		-- Red radial glow, top-left corner (source asset is white, tinted red via ImageColor3).
+		local RADIAL_URL = "https://raw.githubusercontent.com/alwayszoey/script-openv1/main/assets/radial.png"
+		items.XmasGlow = index5:Create("ImageLabel", {
+			Parent = layer, AnchorPoint = Vector2.new(0, 0), Position = UDim2.new(0, -60, 0, -60),
+			Size = UDim2.new(0, 280, 0, 280), BackgroundTransparency = 1, ImageColor3 = XMAS_RED,
+			ImageTransparency = 0.1, ScaleType = Enum.ScaleType.Stretch, ZIndex = 1,
+		})
+		loadCharacter(RADIAL_URL, items.XmasGlow)
 
 		-- Character art on the right side of the background (CharacterUrl = false disables it).
 		local characterUrl = t18.CharacterUrl
