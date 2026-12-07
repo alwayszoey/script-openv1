@@ -1,4 +1,5 @@
 -- RusherX Dump Toolkit (UI: UiLib.lua)
+print("[RusherX] script started")
 
 -- Services.
 local playersService = game:GetService("Players")
@@ -60,6 +61,7 @@ local function loadLibrary()
 end
 
 local Library = loadLibrary()
+print("[RusherX] library loaded:", Library ~= nil)
 if not Library then
 	return warn("[RusherX] Failed to load UI library.")
 end
@@ -2241,6 +2243,7 @@ end
 ----------------------------------------------------------------------
 -- Window
 ----------------------------------------------------------------------
+print("[RusherX] creating window")
 local Window = Library:Window({
 	Name = SCRIPT_NAME, SubName = L("Sub"), Logo = WINDOW_ICON,
 	Folder = "RusherX",
