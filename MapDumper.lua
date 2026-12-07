@@ -11,7 +11,7 @@ local tweenService = game:GetService("TweenService")
 -- Constants.
 local SCRIPT_NAME = "RusherX"
 local LIB_FILE = "UiLib.lua"   -- วางไฟล์ UiLib.lua ไว้ใน workspace ของ executor
-local LIB_URL = "https://raw.githubusercontent.com/alwayszoey/script-openv1/refs/heads/main/Lib/rusherx.lua"
+local LIB_URL = "https://raw.githubusercontent.com/alwayszoey/script-openv1/refs/heads/main/Lib/rusherx_christmas.lua"
 local ICONS_URL = "https://raw.githubusercontent.com/alwayszoey/script-openv1/refs/heads/main/assets/dist/Icons.lua"
 local ICONS_CACHE = "RusherX_IconsCache.lua"
 local API_DUMP_URL = "https://raw.githubusercontent.com/MaximumADHD/Roblox-Client-Tracker/roblox/API-Dump.json"
